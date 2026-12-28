@@ -22,6 +22,7 @@ import (
 	"github.com/20041540MichaelKelly/assay/internal/gitx"
 	"github.com/20041540MichaelKelly/assay/internal/grade"
 	"github.com/20041540MichaelKelly/assay/internal/lex"
+	"github.com/20041540MichaelKelly/assay/internal/redos"
 	"github.com/20041540MichaelKelly/assay/internal/rules"
 	"github.com/20041540MichaelKelly/assay/internal/secrets"
 	"github.com/20041540MichaelKelly/assay/internal/suppress"
@@ -83,7 +84,7 @@ func scan(f finding.File, p *taint.Project) scanned {
 		f    finding.File
 		scan func(finding.File) []finding.Finding
 	}
-	steps := []step{{f, findSecrets}, {js, rules.New().Scan}, {js, openRoutes}}
+	steps := []step{{f, findSecrets}, {js, rules.New().Scan}, {js, redos.Scan}, {js, openRoutes}}
 	bundle := isBundle(f)
 	if bundle {
 		steps = steps[:1]
@@ -108,7 +109,7 @@ func scan(f finding.File, p *taint.Project) scanned {
 	defer func() { finding.SetFingerprints(out.fs) }()
 	lines := f.Lines()
 	for i := range out.fs {
-		if x := &out.fs[i]; (x.RuleID[0] == 'R' || x.RuleID[0] == 'T') && x.Severity > finding.Low && finding.IsTest(f.Path) {
+		if x := &out.fs[i]; (x.RuleID[0] == 'R' || x.RuleID[0] == 'T' || x.RuleID[0] == 'L') && x.Severity > finding.Low && finding.IsTest(f.Path) {
 			x.Severity = finding.Low
 			x.Message += " It counts as low because this is test or example code."
 		}

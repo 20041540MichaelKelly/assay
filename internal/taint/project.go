@@ -137,6 +137,9 @@ func (p *Project) load(where, lang string, hops int) *module {
 			if g.name != "" {
 				m.funcs[g.name] = append(m.funcs[g.name], g)
 			}
+			if g.class != "" {
+				m.funcs[g.class] = append(m.funcs[g.class], g)
+			}
 		}
 		if lang == "js" {
 			p.readExports(f, m)

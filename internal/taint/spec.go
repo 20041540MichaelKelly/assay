@@ -20,7 +20,9 @@ const (
 	kRedirect
 	kTmpl
 	kNoSQL
-	kAll = kSQL | kCmd | kCode | kXSS | kPath | kSSRF | kRedirect | kTmpl | kNoSQL
+	kSlow   // hangs a pattern when it is long
+	kRegexp // becomes a pattern
+	kAll    = kSQL | kCmd | kCode | kXSS | kPath | kSSRF | kRedirect | kTmpl | kNoSQL | kSlow | kRegexp
 )
 
 type rule struct {
@@ -47,16 +49,23 @@ var rules = map[kind]rule{
 		"Keep the template fixed and pass the text in as a variable.", "CWE-1336", "A05:2025", finding.Critical},
 	kNoSQL: {"T209", "NoSQL injection", "A request field goes straight into a database filter. Sent as an object such as {\"$ne\": null}, it matches everything.",
 		"Turn it into a string first (String(value)), or validate the request against a schema.", "CWE-943", "A05:2025", finding.Medium},
+	kSlow: {"T210", "Slow pattern on user input", "", "Turn down long input before the pattern sees it, or rewrite the pattern so that only one part can match each piece of text.", "CWE-1333", "A06:2025", finding.High},
+	kRegexp: {"T211", "Pattern built from user input", "Text a user controls becomes a regular expression. Some patterns take forever, so one request can hang the server.",
+		"Escape it first (RegExp.escape, escape-string-regexp, re.escape), or compare plain text.", "CWE-1333", "A05:2025", finding.Medium},
 }
 
 // Rules lists every rule this package can report, for the documentation.
 func Rules() []finding.Finding {
 	var out []finding.Finding
-	for k := kSQL; k <= kNoSQL; k <<= 1 {
-		r := rules[k]
-		out = append(out, finding.Finding{RuleID: r.id, Title: r.title, Message: r.msg, Fix: r.fix, Severity: r.sev, CWE: r.cwe, OWASP: r.owasp})
+	for _, set := range []map[kind]rule{rules, asked} {
+		for k := kSQL; k <= kRegexp; k <<= 1 {
+			if r, ok := set[k]; ok {
+				out = append(out, finding.Finding{RuleID: r.id, Title: r.title, Message: r.msg, Fix: r.fix, Severity: r.sev, CWE: r.cwe, OWASP: r.owasp})
+			}
+		}
 	}
-	return out
+	r := pollution
+	return append(out, finding.Finding{RuleID: r.id, Title: r.title, Message: r.msg, Fix: r.fix, Severity: r.sev, CWE: r.cwe, OWASP: r.owasp})
 }
 
 // sink is a call where a value does damage. names are dotted; a leading "*."
@@ -79,6 +88,8 @@ var (
 type spec struct {
 	sources   *regexp.Regexp // against the dotted chain, "()" after calls
 	browser   *regexp.Regexp // sources that only exist in a browser
+	entry     *regexp.Regexp // the name of a file inside an archive
+	entryIf   string         // the file must contain this
 	clean     string         // calls whose result is safe for everything
 	cleanFor  map[kind]string
 	pass      string // calls that pass their arguments through
@@ -106,6 +117,8 @@ var specs = map[string]*spec{
 			`^(req|request|ctx\.request|c\.req)\.(json|text|formData|param|get|header|queries|parseBody)\(\)|` +
 			`(^|\.)(searchParams|formData|headersList)\.(get|getAll)\(\)|^(useSearchParams|useParams)\(\)|^(params|searchParams)\.\w+$|^await\.(params|searchParams)`),
 		browser: regexp.MustCompile(`^((window|document|self|globalThis)\.)?location\.(search|hash|href)|^document\.(URL|documentURI|referrer|cookie)$|^window\.name$|^(useSearchParams|useParams)\(\)|^(this\.)?\$?route\.(query|params|hash)(\.|$)`),
+		entry:   regexp.MustCompile(`^(entry|header|zipEntry|file|item|_entry)\.(path|fileName|filename|entryName|name|linkname|relativePath)$`),
+		entryIf: `['"](unzip|unzipper|yauzl|adm-zip|tar-stream|tar|tar-fs|jszip|extract-zip|decompress[\w-]*|node-stream-zip|unzip-stream)['"]|\.entryName\b|\.linkname\b`,
 		clean:   "Number parseInt parseFloat Boolean Number.parseInt Number.parseFloat BigInt Date Math.floor Math.min Math.max Math.round Math.abs validator.toInt crypto.randomUUID hash bcrypt.hash",
 		cleanFor: map[kind]string{
 			kXSS | kPath | kSSRF | kRedirect | kCmd: "encodeURIComponent",
@@ -127,13 +140,15 @@ var specs = map[string]*spec{
 			{kCmd, "spawn spawnSync execFile execFileSync child_process.spawn child_process.spawnSync child_process.execFile cp.spawn cp.spawnSync cp.execFile", []int{0}, `child_process`, 0},
 			{kCmd, "spawn spawnSync execFile execFileSync child_process.spawn child_process.spawnSync child_process.execFile cp.spawn cp.spawnSync cp.execFile", []int{1}, `child_process`, 's'},
 			{kCode, "eval Function vm.runInNewContext vm.runInThisContext vm.runInContext vm.compileFunction", []int{0, last}, "", 0},
+			{kRegexp, "RegExp", []int{0}, "", 0},
 			{kXSS, "document.write document.writeln", []int{0}, "", 0},
+			{kXSS, "$ jQuery", []int{0}, "", 'b'},
 			{kXSS, "*.insertAdjacentHTML", []int{1}, "", 0},
 			{kXSS, "$().html $().append $().prepend $().after $().before", []int{0}, "", 0},
 			{kXSS, "res.send response.send reply.send", []int{0}, "", 'h'},
 			{kXSS, "res.write res.end response.write response.end", []int{0}, "", 'H'},
 			{kXSS, "Response NextResponse c.html", []int{0}, `text/html|c\.html`, 'H'},
-			{kPath, "fs.readFile fs.readFileSync fs.createReadStream fs.createWriteStream fs.writeFile fs.writeFileSync fs.appendFile fs.appendFileSync fs.unlink fs.unlinkSync fs.rm fs.rmSync fs.rmdir fs.readdir fs.readdirSync fs.open fs.openSync fs.copyFile " +
+			{kPath, "fs.readFile fs.readFileSync fs.createReadStream fs.createWriteStream fs.writeFile fs.writeFileSync fs.appendFile fs.appendFileSync fs.unlink fs.unlinkSync fs.rm fs.rmSync fs.rmdir fs.readdir fs.readdirSync fs.open fs.openSync fs.copyFile fs.mkdir fs.mkdirSync fs.outputFile fs.outputFileSync fs.link fs.symlink " +
 				"fs.promises.readFile fs.promises.writeFile fs.promises.unlink fs.promises.rm fs.promises.readdir fsp.readFile fsp.writeFile fsp.unlink fsp.rm fsp.readdir fsPromises.readFile fsPromises.writeFile fsPromises.unlink Bun.file Deno.readFile Deno.readTextFile", []int{0}, "", 0},
 			{kPath, "readFile readFileSync createReadStream createWriteStream writeFile writeFileSync unlink unlinkSync rm rmSync readdir readdirSync appendFile", []int{0}, `['"](node:)?fs(/promises)?['"]`, 0},
 			{kPath, "res.sendFile res.download response.sendFile reply.sendFile", []int{0}, "", 'r'},
@@ -147,6 +162,8 @@ var specs = map[string]*spec{
 	},
 	"python": {
 		sources: regexp.MustCompile(`^(self\.)?(flask\.)?request\.(args|form|json|values|data|headers|cookies|files|view_args|query_string|path|url|full_path|GET|POST|COOKIES|META|body|query_params|path_params|query|match_info|rel_url)(\.|$|\(\))|^(self\.)?(flask\.)?request\.(get_json|get_data|json|body|form|post|text)\(\)`),
+		entry:   regexp.MustCompile(`^(member|info|zinfo|zip_info|tarinfo|entry|m|zi|ti)\.(name|filename|linkname)$`),
+		entryIf: `\b(zipfile|tarfile)\b`,
 		clean:   "int float bool len uuid.UUID UUID Decimal ord datetime.strptime date.fromisoformat datetime.fromisoformat hash isinstance generate_password_hash",
 		cleanFor: map[kind]string{
 			kCmd:                             "shlex.quote quote pipes.quote",
@@ -167,6 +184,7 @@ var specs = map[string]*spec{
 			{kCode, "eval exec compile __import__ importlib.import_module", []int{0}, "", 0},
 			{kXSS, "Markup mark_safe markupsafe.Markup format_html SafeString", []int{0}, "", 0},
 			{kXSS, "HttpResponse HTMLResponse make_response Response", []int{0}, "", 'h'},
+			{kRegexp, "re.compile re.match re.search re.fullmatch re.findall re.finditer re.sub re.subn re.split", []int{0}, "", 0},
 			{kPath, "open io.open send_file FileResponse os.remove os.unlink os.rmdir os.listdir shutil.rmtree shutil.copy shutil.copyfile shutil.move codecs.open aiofiles.open os.makedirs", []int{0}, "", 0},
 			{kSSRF, "requests.get requests.post requests.put requests.patch requests.delete requests.head httpx.get httpx.post httpx.put httpx.delete httpx.stream urllib.request.urlopen urlopen urllib.request.Request urllib.request.urlretrieve", []int{0}, "", 0},
 			{kSSRF, "requests.request httpx.request", []int{1}, "", 0},
@@ -178,7 +196,9 @@ var specs = map[string]*spec{
 	"go": {
 		sources: regexp.MustCompile(`^(r|req|request|c\.Request|ctx\.Request|c\.Request\(\))\.(URL\.Query\(\)|URL\.Path|URL\.RawQuery|URL\.RawPath|URL\.String\(\)|RequestURI|FormValue\(\)|PostFormValue\(\)|Form|PostForm|MultipartForm|Header\.Get\(\)|Header|PathValue\(\)|Cookie\(\)|Body|Referer\(\)|UserAgent\(\)|Host)(\.|$)|` +
 			`^(c|ctx)\.(Param|Query|PostForm|DefaultQuery|DefaultPostForm|GetHeader|FormValue|QueryParam|Params|GetRawData|QueryArray|PostFormArray|Cookies|FormFile|BodyRaw|QueryParams)\(\)|^mux\.Vars\(\)|^chi\.URLParam\(\)|^(ps|params)\.ByName\(\)`),
-		clean: "len strconv.Atoi strconv.ParseInt strconv.ParseUint strconv.ParseFloat strconv.ParseBool uuid.Parse uuid.MustParse int int64 int32 uint uint64 float64 bool time.Parse time.ParseDuration",
+		entry:   regexp.MustCompile(`^(f|file|header|hdr|h|zf|zipFile|entry|th)\.(Name|Linkname)$`),
+		entryIf: `"archive/(zip|tar)"`,
+		clean:   "len strconv.Atoi strconv.ParseInt strconv.ParseUint strconv.ParseFloat strconv.ParseBool uuid.Parse uuid.MustParse int int64 int32 uint uint64 float64 bool time.Parse time.ParseDuration",
 		cleanFor: map[kind]string{
 			kSSRF | kPath | kRedirect | kXSS: "url.QueryEscape url.PathEscape",
 			kXSS:                             "html.EscapeString template.HTMLEscapeString template.HTMLEscaper template.JSEscapeString template.URLQueryEscaper",

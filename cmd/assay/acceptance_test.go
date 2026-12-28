@@ -103,7 +103,7 @@ func TestAcceptanceBasics(t *testing.T) {
 		last = id[1]
 		n++
 	}
-	if n != 11+18+9+8 {
+	if n != 11+19+17+8 {
 		t.Errorf("%d rules listed, want 46", n)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/20041540MichaelKelly/assay/internal/finding"
+	"github.com/20041540MichaelKelly/assay/internal/redos"
 	"github.com/20041540MichaelKelly/assay/internal/rules"
 	"github.com/20041540MichaelKelly/assay/internal/taint"
 )
@@ -55,6 +56,8 @@ func listRules(w io.Writer) error {
 	for _, f := range taint.Rules() {
 		all = append(all, ruleRow{f.RuleID, f.Severity, f.CWE, f.Title})
 	}
+	hang := redos.Rule()
+	all = append(all, ruleRow{hang.RuleID, hang.Severity, hang.CWE, hang.Title})
 	all = append(all, secretRules...)
 	all = append(all, protectionRules...)
 	sort.SliceStable(all, func(i, j int) bool { return all[i].id < all[j].id })

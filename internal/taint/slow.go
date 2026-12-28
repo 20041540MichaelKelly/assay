@@ -1,0 +1,479 @@
+package taint
+
+import (
+	"regexp"
+
+	"github.com/20041540MichaelKelly/assay/internal/finding"
+	"github.com/20041540MichaelKelly/assay/internal/lex"
+	"github.com/20041540MichaelKelly/assay/internal/redos"
+)
+
+// pattern is a regular expression written out in the file.
+type pattern struct{ re, flags string }
+
+// findPatterns notes the names that stand for a pattern: const DATE = /…/,
+// { em: /…/ }, P = re.compile(r"…"). A name used for two of them is left out.
+func (w *walker) findPatterns() {
+	if w.lang == "go" { // its engine never goes back, so nothing gets slow
+		return
+	}
+	for i := 2; i < len(w.ts); i++ {
+		if w.ts[i-2].kind != lex.Ident || !(w.ts[i-1].is("=") || w.ts[i-1].is(":")) {
+			continue
+		}
+		p, ok := w.patternAt(i, len(w.ts))
+		if !ok {
+			continue
+		}
+		name := w.ts[i-2].text
+		if w.pats == nil {
+			w.pats = map[string]*pattern{}
+		}
+		if old, taken := w.pats[name]; taken && (old == nil || *old != p) {
+			w.pats[name] = nil
+			continue
+		}
+		w.pats[name] = &p
+	}
+}
+
+// patternAt reads the pattern that starts at i, or the one a name stands for.
+func (w *walker) patternAt(i, end int) (pattern, bool) {
+	if i = w.skipNL(i, end); i >= end {
+		return pattern{}, false
+	}
+	t := w.ts[i]
+	if t.kind == lex.Regex {
+		re, flags, ok := redos.Split(t.text)
+		return pattern{re, flags}, ok
+	}
+	if t.id("new") && i+1 < end {
+		i++
+		t = w.ts[i]
+	}
+	if t.kind != lex.Ident {
+		if t.kind == lex.String && w.lang == "python" {
+			return w.written(t)
+		}
+		return pattern{}, false
+	}
+	parts, n := w.chain(i, end)
+	last := parts[len(parts)-1]
+	if n+1 < end && w.ts[n].is("(") && w.ts[n+1].kind == lex.String && (last == "RegExp" || w.lang == "python" && dotted(parts) == "re.compile") {
+		return w.written(w.ts[n+1])
+	}
+	if p := w.pats[last]; p != nil && !(n < end && w.ts[n].is("(")) {
+		return *p, true
+	}
+	return pattern{}, false
+}
+
+// written finds a pattern given as a string, with its escapes undone.
+func (w *walker) written(t tok) (pattern, bool) {
+	if w.lits == nil {
+		w.lits = map[[2]int]pattern{}
+		for _, l := range redos.Literals(w.lang, []byte(w.src)) {
+			w.lits[[2]int{l.Token.Line, l.Token.Col}] = pattern{l.Pattern, l.Flags}
+		}
+	}
+	p, ok := w.lits[[2]int{t.line, t.col}]
+	return p, ok
+}
+
+var pyMatch = map[string]int{"match": 1, "search": 1, "fullmatch": 1, "findall": 1, "finditer": 1, "split": 1, "sub": 2, "subn": 2}
+
+// slow looks at a call that puts text through a pattern.
+func (w *walker) slow(parts []string, start, name, open, end int, sc *scope) {
+	if w.lang == "go" {
+		return
+	}
+	args := w.args(open, end)
+	if len(args) == 0 {
+		return
+	}
+	var p pattern
+	var ok bool
+	var v val
+	meth := parts[len(parts)-1]
+	receiver := func() val {
+		if name-2 > start {
+			return w.eval(start, name-2, sc, 0)
+		}
+		return val{}
+	}
+	arg := func(k int) val {
+		if k >= len(args) {
+			return val{}
+		}
+		return w.eval(w.kwarg(args[k]), args[k][1], sc, 0)
+	}
+	if w.lang == "js" {
+		switch meth {
+		case "test", "exec":
+			if v = arg(0); len(v.from) == 0 {
+				return
+			}
+			if start >= 2 && w.ts[start-1].is(".") && w.ts[start-2].kind == lex.Regex {
+				p, ok = w.patternAt(start-2, start-1)
+			} else if name-2 > start {
+				p, ok = w.patternAt(start, name-2)
+			}
+		case "match", "matchAll", "search", "split", "replace", "replaceAll":
+			if p, ok = w.patternAt(args[0][0], args[0][1]); ok {
+				v = receiver()
+			}
+		}
+	} else if n := pyMatch[meth]; n > 0 && len(parts) == 2 {
+		if parts[0] == "re" {
+			if p, ok = w.patternAt(args[0][0], args[0][1]); ok {
+				v = arg(n)
+			}
+		} else if v = arg(n - 1); len(v.from) > 0 {
+			p, ok = w.patternAt(start, name-2)
+		}
+	}
+	if !ok || !v.bad(kSlow) {
+		return
+	}
+	bad, ok := redos.Check(p.re, p.flags, w.lang == "python")
+	if !ok {
+		return
+	}
+	hard := bad.Degree
+	if bad.Exponential {
+		hard = 0
+	}
+	w.slowHit(v, bad.Explain(), hard, w.ts[open-1], "the pattern /"+clip(p.re, 40)+"/")
+}
+
+// slowHit records text that reaches a pattern that cannot cope with it.
+func (w *walker) slowHit(v val, why string, hard int, at tok, what string) {
+	for _, o := range v.from {
+		if o.k&kSlow == 0 {
+			continue
+		}
+		if o.fn >= 0 {
+			w.paramHit(o, kSlow, at, what)
+			f := w.fns[o.fn]
+			for i := range f.sinks {
+				if s := &f.sinks[i]; s.param == o.param && s.k == kSlow && s.line == at.line {
+					s.why, s.hard = why, hard
+				}
+			}
+			continue
+		}
+		if o.small && hard == 2 {
+			continue // an address or a header is too short for this to matter
+		}
+		r := rules[kSlow]
+		if hard == 2 {
+			r.sev = finding.Medium
+		}
+		r.msg = "Text a user controls is put through a pattern that gets slower and slower with length, so one request can keep the server busy. " + why
+		w.report(r, at, append(o.steps[:len(o.steps):len(o.steps)], finding.Step{Line: at.line, Note: "reaches " + what}))
+	}
+}
+
+// number says whether a range is just a number.
+func (w *walker) number(r [2]int) bool {
+	i := w.skipNL(r[0], r[1])
+	return i < r[1] && w.ts[i].kind == lex.Number && w.skipNL(i+1, r[1]) >= r[1]
+}
+
+// ---- merging that can reach the prototype ----
+
+var pollution = rule{"T212", "Merging can change every object", "Called with a key named __proto__, this writes to the prototype that all objects share. Data from a user, JSON for example, can then switch on options or skip checks anywhere in the program.",
+	"Skip the keys __proto__, constructor and prototype, or build the result with Object.create(null).", "CWE-1321", "A05:2025", finding.Medium}
+
+var (
+	reKeyList = regexp.MustCompile(`(?i)^(\w*keys|\w*props|properties|\w*path|paths|segments|parts|\w*names|segs)$`)
+	reKeyName = regexp.MustCompile(`(?i)^(\w*key|k|\w*prop|property|name|attr|field)$`)
+	reKeySafe = regexp.MustCompile(`(?i)proto|pollut|unsafe|issafe|safe(key|prop)|valid(key|prop|path)|(allowed|forbidden|blocked|denied|disallowed|dangerous|restricted)`)
+)
+
+// pollutes looks for a function that copies one object into another, all the
+// way down, and lets the data choose every key on the way.
+func (w *walker) pollutes(f *fn) (tok, bool) {
+	ts, a, b := w.ts, f.a, f.b
+	if b-a < 12 || b-a > 6000 {
+		return tok{}, false
+	}
+	lists, keys, iterated := map[string]bool{}, map[string]bool{}, false
+	for _, p := range f.params {
+		if reKeyList.MatchString(p) {
+			lists[p] = true
+		}
+	}
+	listy := func(i, j int) bool { // Object.keys(x), path.split("."), or a name for one
+		for ; i < j; i++ {
+			if ts[i].kind == lex.Ident && (ts[i].text == "keys" || ts[i].text == "entries" || ts[i].text == "split" || ts[i].text == "getOwnPropertyNames" || ts[i].text == "ownKeys" || lists[ts[i].text]) {
+				return true
+			}
+		}
+		return false
+	}
+	first := func(i int) string { // the first parameter of the callback at i
+		for i < b && (ts[i].id("async") || ts[i].id("function") || ts[i].kind == lex.Newline) {
+			i++
+		}
+		if i < b && ts[i].kind == lex.Ident && i+1 < b && ts[i+1].is("(") { // a named function
+			i++
+		}
+		if i < b && ts[i].is("(") {
+			i++
+		}
+		for i < b && (ts[i].is("[") || ts[i].is("{")) {
+			i++
+		}
+		if i < b && ts[i].kind == lex.Ident {
+			return ts[i].text
+		}
+		return ""
+	}
+	for i := a; i+3 < b; i++ {
+		t := ts[i]
+		if t.kind != lex.Ident {
+			continue
+		}
+		switch {
+		case ts[i+1].is("=") && !(i > a && ts[i-1].is(".")):
+			e := w.exprEnd(i+2, b, true)
+			if listy(i+2, e) {
+				k := w.skipNL(i+2, e)
+				if n := w.nameEnd(k, e); n < e && ts[n].is("[") { // key = path[i]
+					keys[t.text] = true
+				} else {
+					lists[t.text] = true
+				}
+				for q := k; q+2 < e; q++ {
+					if ts[q].is(".") && (ts[q+1].id("shift") || ts[q+1].id("pop")) {
+						keys[t.text] = true
+						delete(lists, t.text)
+					}
+				}
+			}
+		case t.text == "for" && ts[i+1].is("("):
+			m := w.mate(i+1, b)
+			for k := i + 2; k < m; k++ {
+				if ts[k].id("in") || ts[k].id("of") && listy(k+1, m) {
+					q := k - 1
+					if ts[q].is("]") && ts[q].mate > 0 { // [key, value] of
+						q = ts[q].mate + 1
+					}
+					if ts[q].kind == lex.Ident {
+						keys[ts[q].text] = true
+						iterated = true
+					}
+					break
+				}
+			}
+		case ts[i+1].is("(") && i > a && ts[i-1].is(".") && (t.text == "forEach" || t.text == "map" || t.text == "reduce" || t.text == "every" || t.text == "some"):
+			from := i - 1
+			for from > a && from > i-24 && !ts[from].is(";") && !(ts[from].kind == lex.Newline && !ts[from+1].is(".")) {
+				from--
+			}
+			if listy(from, i) {
+				if k := first(w.skipNL(i+2, b)); k != "" {
+					keys[k] = true
+					iterated = true
+				}
+			}
+		case ts[i+1].is("(") && (t.text == "forOwn" || t.text == "forIn" || t.text == "each" || t.text == "eachDeep"):
+			if args := w.args(i+1, b); len(args) >= 2 { // _.forOwn(source, function (value, key) {
+				s := w.skipNL(args[1][0], args[1][1])
+				for s < args[1][1] && !ts[s].is("(") {
+					s++
+				}
+				if s < args[1][1] {
+					if ps := w.args(s, args[1][1]); len(ps) >= 2 {
+						for _, r := range ps[:2] {
+							if n := w.idents(r); len(n) > 0 && reKeyName.MatchString(n[0]) {
+								keys[n[0]] = true
+								iterated = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	// a callback of the form copy(value, key)
+	for _, p := range f.params {
+		if len(keys) == 0 && reKeyName.MatchString(p) {
+			keys[p] = true
+		}
+	}
+	if len(keys) == 0 {
+		return tok{}, false
+	}
+	// target[key] = value
+	type write struct {
+		at    tok
+		to    string
+		empty bool
+	}
+	var writes []write
+	reads := map[string]bool{} // names that hold target[key]
+	down, again := false, false
+	for i := a + 1; i+2 < b; i++ {
+		t := ts[i]
+		if t.is("[") && ts[i+1].kind == lex.Ident && keys[ts[i+1].text] && ts[i].mate == i+2 && ts[i-1].kind == lex.Ident && i+3 <= b {
+			to := w.before(i)
+			n := w.skipNL(i+3, b)
+			if n < b && ts[n].is("=") {
+				v := w.skipNL(n+1, b)
+				writes = append(writes, write{ts[i-1], to, v+1 < b && (ts[v].is("{") || ts[v].is("[")) && ts[v].mate == v+1})
+			}
+			// x = target[key]
+			if k := i - 1 - 2*countDots(to); k > a+1 && ts[k-1].is("=") && ts[k-2].kind == lex.Ident {
+				if ts[k-2].text == to {
+					down = true
+				}
+				reads[ts[k-2].text] = true
+			}
+		}
+	}
+	if len(writes) == 0 {
+		return tok{}, false
+	}
+	for i := a; i+1 < b; i++ {
+		t := ts[i]
+		if t.kind == lex.String && (t.text == "__proto__" || t.text == "constructor" || t.text == "prototype") || t.kind == lex.Regex && regexp.MustCompile(`proto|constructor`).MatchString(t.text) {
+			return tok{}, false
+		}
+		if t.kind != lex.Ident {
+			continue
+		}
+		if t.text == "__proto__" || ts[i+1].is("(") && reKeySafe.MatchString(t.text) {
+			return tok{}, false
+		}
+		if ts[i+1].is("(") && (t.text == "hasOwnProperty" || t.text == "hasOwn" || t.text == "call" && i > 1 && ts[i-2].id("hasOwnProperty") || t.text == "has" || t.text == "hasOwnProp") { // asked of the target
+			on := w.before(i - 1)
+			if args := w.args(i+1, b); len(args) == 2 {
+				on, _ = w.plain(args[0][0], args[0][1])
+			}
+			for _, x := range writes {
+				if on == x.to {
+					return tok{}, false
+				}
+			}
+		}
+		if t.text == "create" && ts[i+1].is("(") && i+2 < b && ts[i+2].id("null") {
+			return tok{}, false
+		}
+		// a call that goes one level further down
+		if ts[i+1].is("(") && (t.text == f.name || len(w.byNam[t.text]) > 0) && !(i > 0 && ts[i-1].id("function")) {
+			deep := false
+			for k := i + 2; k < w.mate(i+1, b); k++ {
+				if ts[k].kind == lex.Ident && (keys[ts[k].text] && ts[k-1].is("[") || reads[ts[k].text]) {
+					deep = true
+				}
+			}
+			if deep && (t.text == f.name && t.text != "" || !iterated || w.callsBack(t.text, f.name)) {
+				again = true
+			}
+		}
+	}
+	if !down && !again {
+		return tok{}, false
+	}
+	// an object made in here belongs to nobody else, unless the function walks down from it
+	best := write{}
+	for _, x := range writes {
+		if x.empty && best.to != "" || !down && w.fresh(x.to, a, b) {
+			continue
+		}
+		best = x
+	}
+	return best.at, best.to != ""
+}
+
+func countDots(s string) (n int) {
+	for _, r := range s {
+		if r == '.' {
+			n++
+		}
+	}
+	return
+}
+
+// before reads the dotted name that ends right before i.
+func (w *walker) before(i int) string {
+	k := i - 1
+	if k < 0 || w.ts[k].kind != lex.Ident {
+		return ""
+	}
+	s := w.ts[k].text
+	for k >= 2 && w.ts[k-1].is(".") && w.ts[k-2].kind == lex.Ident {
+		k -= 2
+		s = w.ts[k].text + "." + s
+	}
+	return s
+}
+
+func (w *walker) nameEnd(i, end int) int {
+	for i < end && w.ts[i].kind == lex.Ident {
+		if i++; i+1 < end && w.ts[i].is(".") {
+			i++
+			continue
+		}
+		break
+	}
+	return i
+}
+
+// fresh says whether a name only ever stands for an object made in [a, b).
+func (w *walker) fresh(name string, a, b int) bool {
+	made := false
+	for i := a; i+2 < b; i++ {
+		if !w.ts[i].id(name) || !w.ts[i+1].is("=") || i > a && w.ts[i-1].is(".") {
+			continue
+		}
+		v := w.skipNL(i+2, b)
+		if v >= b {
+			return false
+		}
+		e := w.exprEnd(v, b, true)
+		switch t := w.ts[v]; {
+		case (t.is("{") || t.is("[")) && w.mate(v, b)+1 >= e, t.id("new"):
+		case t.id("Object") && v+2 < b && (w.ts[v+2].id("create") || w.ts[v+2].id("assign") && v+4 < b && w.ts[v+4].is("{")):
+		case t.id("Array"):
+		default:
+			return false
+		}
+		made = true
+	}
+	return made
+}
+
+// callsBack says whether the function called name uses the one called f.
+func (w *walker) callsBack(name, f string) bool {
+	if f == "" {
+		return false
+	}
+	for _, g := range w.byNam[name] {
+		for i := g.a; i < g.b; i++ {
+			if w.ts[i].id(f) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (w *walker) merging() {
+	if w.lang != "js" || finding.IsTest(w.path) {
+		return
+	}
+	for _, f := range w.fns {
+		at, ok := w.pollutes(f)
+		if !ok {
+			continue
+		}
+		r := pollution
+		if w.proj != nil && w.proj.published(w.path) {
+			r.sev = finding.High
+		}
+		w.report(r, at, nil)
+	}
+}

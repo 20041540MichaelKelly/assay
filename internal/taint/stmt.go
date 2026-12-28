@@ -442,6 +442,49 @@ func (w *walker) guards(a, b int) (inside, after, other []guard) {
 	return
 }
 
+// sized reads x.length or len(x).
+func (w *walker) sized(a, b int) (string, bool) {
+	a = w.skipNL(a, b)
+	if a+2 < b && w.ts[a].id("len") && w.ts[a+1].is("(") {
+		return w.plain(a+2, w.mate(a+1, b))
+	}
+	if a >= b || w.ts[a].kind != lex.Ident {
+		return "", false
+	}
+	p, n := w.chain(a, b)
+	if w.skipNL(n, b) < b || len(p) < 2 || p[len(p)-1] != "length" {
+		return "", false
+	}
+	return dotted(w.real(p[:len(p)-1])), true
+}
+
+// found reads x.indexOf(y). dots says that y is "..".
+func (w *walker) found(a, b int) (name string, dots, ok bool) {
+	a = w.skipNL(a, b)
+	if w.lang == "go" || a >= b || w.ts[a].kind != lex.Ident {
+		return
+	}
+	p, n := w.chain(a, b)
+	if len(p) < 2 || n >= b || !w.ts[n].is("(") || w.skipNL(w.mate(n, b)+1, b) < b {
+		return
+	}
+	switch p[len(p)-1] {
+	case "indexOf", "find", "search", "lastIndexOf":
+	default:
+		return
+	}
+	s := w.skipNL(n+1, b)
+	if s < b && w.ts[s].kind == lex.String && !strings.Contains(w.ts[s].text, "..") {
+		return
+	}
+	return dotted(w.real(p[:len(p)-1])), s < b && w.ts[s].kind == lex.String, true
+}
+
+func (w *walker) minus(r [2]int) bool {
+	i := w.skipNL(r[0], r[1])
+	return i+1 < r[1] && w.ts[i].is("-") && w.ts[i+1].text == "1"
+}
+
 // plain reads a range that is only a dotted name.
 func (w *walker) plain(a, b int) (string, bool) {
 	a = w.skipNL(a, b)
@@ -452,6 +495,7 @@ func (w *walker) plain(a, b int) (string, bool) {
 		return "", false
 	}
 	p, n := w.chain(a, b)
+	p = w.real(p)
 	if w.lang == "js" && n < b && w.ts[n].id("as") {
 		n = b
 	}
@@ -502,8 +546,32 @@ func (w *walker) atom(a, b int) (g guard, ok bool) {
 				}
 				return
 			}
+			if nm, dots, hit := w.found(l[0], l[1]); hit {
+				if dots { // x.indexOf("..") === -1
+					return out(nm, kPath, good && w.minus(r))
+				}
+				if rs < r[1] && w.ts[rs].kind == lex.Number && w.ts[rs].text == "0" { // x.indexOf(folder) === 0
+					return out(nm, kPath, good)
+				}
+				return
+			}
 			if nm, ok := w.plain(l[0], l[1]); ok && rs < r[1] && w.ts[rs].kind == lex.String && rs+1 >= w.skipNLback(r[1]) && w.ts[rs].text != "" {
 				return out(nm, kAll, good)
+			}
+			return
+		}
+	}
+	// x.length > 1000, len(x) > 1000, x.indexOf("..") >= 0
+	for _, op := range []string{"<=", ">=", "<", ">"} {
+		if p := w.splitAt(a, b, op); len(p) == 2 {
+			if nm, ok := w.sized(p[0][0], p[0][1]); ok {
+				return out(nm, kSlow, op[0] == '<')
+			}
+			if nm, ok := w.sized(p[1][0], p[1][1]); ok {
+				return out(nm, kSlow, op[0] == '>')
+			}
+			if nm, dots, ok := w.found(p[0][0], p[0][1]); ok && dots {
+				return out(nm, kPath, op[0] == '<')
 			}
 			return
 		}
@@ -913,7 +981,7 @@ func (w *walker) fnAt(at int, name string, open, single, end int) *fn {
 	if f := w.byPos[at]; f != nil {
 		return f
 	}
-	f := &fn{id: len(w.fns), name: name}
+	f := &fn{id: len(w.fns), name: name, at: at, line: w.ts[at].line}
 	w.fns = append(w.fns, f)
 	w.byPos[at] = f
 	w.dirty = true
@@ -942,6 +1010,10 @@ func (w *walker) fnAt(at int, name string, open, single, end int) *fn {
 	if name != "" {
 		w.byNam[name] = append(w.byNam[name], f)
 	}
+	if c, ok := w.classAt(at); ok && name == "constructor" && c.name != "" { // new Name(…) calls it
+		f.class = c.name
+		w.byNam[c.name] = append(w.byNam[c.name], f)
+	}
 	return f
 }
 
@@ -949,7 +1021,13 @@ var request = map[string]bool{"req": true, "request": true, "ctx": true, "contex
 var fieldSource = map[string]bool{"query": true, "body": true, "params": true, "headers": true, "cookies": true}
 
 func (w *walker) body(f *fn, at, a, b int, expr bool, up *scope, depth int) {
-	sc := &scope{vars: map[string]val{}, up: up, fn: f}
+	sc := &scope{vars: map[string]val{}, up: up, fn: f, owner: w.owner(at, f), inner: up.inner}
+	f.a, f.b, f.owner, f.inner = a, b, sc.owner, up.inner
+	sc.inner++
+	if sc.owner == "" { // a function inside a method
+		sc.owner = up.owner
+	}
+	defer func() { w.keep(sc.owner, sc.vars) }()
 	if w.lang == "python" && up.route {
 		sc.route, up.route = true, false
 		f.route = true
@@ -1038,6 +1116,9 @@ func (w *walker) body(f *fn, at, a, b int, expr bool, up *scope, depth int) {
 				}
 			default:
 				sc.vars[p] = sym(idx)
+				if s > r[0] && w.ts[s-1].kind == lex.Ident { // constructor(private name: string)
+					sc.vars["this."+p] = sym(idx)
+				}
 			}
 			idx++
 		}
@@ -1211,6 +1292,9 @@ func (w *walker) assign(i, end int, sc *scope, depth int, declare bool, pend *[]
 			return 0
 		}
 		p, nx := w.chain(i, end)
+		if !declare {
+			p = w.real(p)
+		}
 		left = append(left, target{p, w.ts[i].line})
 		i = nx
 		if w.lang != "js" && i < end && w.ts[i].is(",") {
@@ -1336,6 +1420,8 @@ func (w *walker) calls(i, end int, sc *scope, depth int, member bool) int {
 	parts, n := w.chain(i, end)
 	if member {
 		parts = append([]string{"()"}, parts...)
+	} else {
+		parts = w.real(parts)
 	}
 	for {
 		o := n
@@ -1350,6 +1436,7 @@ func (w *walker) calls(i, end int, sc *scope, depth int, member bool) int {
 			w.walk(o+1, m, sc, min(depth+1, maxNest))
 		} else {
 			w.sinks(parts, o, end, sc)
+			w.slow(parts, start, n, o, end, sc)
 			meth := parts[len(parts)-1]
 			args := w.args(o, end)
 			if len(parts) > 1 && iterators[meth] && len(args) > 0 && n-2 > start {
@@ -1380,6 +1467,9 @@ func (w *walker) calls(i, end int, sc *scope, depth int, member bool) int {
 				var more []string
 				more, n = w.chain(k, end)
 				parts = append(parts, more...)
+				if !member {
+					parts = w.real(parts)
+				}
 				if j2 := n; j2 < end && w.ts[j2].is("=") && w.sp.assign != nil { // $(x)[0].innerHTML = y
 					if kd := w.sp.assign[parts[len(parts)-1]]; kd == kXSS {
 						w.hit(w.eval(j2+1, w.exprEnd(j2+1, end, true), sc, 0), kd, w.ts[k], parts[len(parts)-1], sc)
@@ -1460,6 +1550,9 @@ func (w *walker) sinks(parts []string, open, end int, sc *scope) {
 		if len(parts) > 1 {
 			recv = strings.TrimSuffix(parts[len(parts)-2], "()")
 		}
+		if s.mode == 'b' && !w.eval(w.kwarg(args[0]), args[0][1], sc, 0).html {
+			continue
+		}
 		if s.mode == 's' && !w.shellOn(open, end) {
 			continue
 		}
@@ -1532,6 +1625,14 @@ func (w *walker) sinks(parts []string, open, end int, sc *scope) {
 			}
 			v := w.eval(w.kwarg(a), a[1], sc, 0)
 			if !v.bad(s.k) {
+				continue
+			}
+			if s.k == kSlow {
+				where := tok{line: s.line, col: s.col}
+				if f.path != "" {
+					where = at
+				}
+				w.slowHit(v.step(line, "passed to "+f.name+"()"), s.why, s.hard, where, s.what)
 				continue
 			}
 			v = v.step(line, "passed to "+f.name+"()")

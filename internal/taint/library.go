@@ -1,0 +1,232 @@
+package taint
+
+import (
+	"strings"
+
+	"github.com/20041540MichaelKelly/assay/internal/finding"
+	"github.com/20041540MichaelKelly/assay/internal/lex"
+)
+
+// A package that others install is called by strangers. A function in it that
+// puts its argument into a shell command is a hole in every program that hands
+// it a file name from a user, even though no user is in sight here.
+
+// asked describes such a finding. In a package that is not published the same
+// code is only worth a word.
+var asked = map[kind]rule{
+	kCmd: {"L202", "Command built from what a caller passes in", "It becomes part of a shell command. As soon as it comes from a user, a file name for example, they can run any command.",
+		"Start the program directly with a list of arguments and no shell: execFile(name, [arg]) or spawn(name, [arg]).", "CWE-78", "A05:2025", finding.High},
+	kCode: {"L203", "Code built from what a caller passes in", "It becomes part of a program that is then run. As soon as it comes from a user, they can run anything.",
+		"Pass the value to the code as a parameter instead of writing it into the text of the code.", "CWE-94", "A05:2025", finding.High},
+	kXSS: {"L204", "HTML built from what a caller passes in", "It is put into the page as HTML without being escaped. As soon as it comes from a user, they can run scripts as whoever opens the page.",
+		"Use textContent, or escape the value before it goes into the HTML.", "CWE-79", "A05:2025", finding.Medium},
+	kSlow: {"L210", "Slow pattern on what a caller passes in", "", "Limit the length before the pattern sees it, or rewrite the pattern so that only one part can match each piece of text.", "CWE-1333", "A06:2025", finding.Low},
+	kRegexp: {"L211", "Pattern built from what a caller passes in", "It becomes part of a regular expression. Special characters in it change what is matched, and some make it hang.",
+		"Escape it first (RegExp.escape, escape-string-regexp, re.escape), or compare plain text.", "CWE-1333", "A05:2025", finding.Medium},
+}
+
+// api is what a file gives to others.
+type api struct {
+	names map[string]bool // functions and classes, by the name they have here
+	parts [][2]int        // values written right where they are exported
+	calls map[string]bool // functions that this file calls itself
+}
+
+func (w *walker) exports() *api {
+	x := &api{names: map[string]bool{}, calls: map[string]bool{}}
+	ts := w.ts
+	value := func(i int) {
+		i = w.skipNL(i, len(ts))
+		for i+1 < len(ts) && (ts[i].id("new") || ts[i].id("await")) {
+			i++
+		}
+		if i >= len(ts) {
+			return
+		}
+		if ts[i].kind == lex.Ident && !ts[i].id("function") && !ts[i].id("async") && !ts[i].id("class") {
+			p, n := w.chain(i, len(ts))
+			if n < len(ts) && ts[n].is("=") { // exports = module.exports = …
+				return
+			}
+			x.names[p[0]] = true
+			if n < len(ts) && ts[n].is("(") { // wrap(fn)
+				for _, a := range w.args(n, len(ts)) {
+					if name, ok := w.plain(a[0], a[1]); ok {
+						x.names[name] = true
+					}
+				}
+				x.parts = append(x.parts, [2]int{n, w.mate(n, len(ts))})
+			}
+			return
+		}
+		x.parts = append(x.parts, [2]int{i, w.exprEnd(i, len(ts), false)})
+		if ts[i].is("{") {
+			for _, a := range w.args(i, len(ts)) {
+				if n := w.idents(a); len(n) == 1 || len(n) == 2 && w.hasPunct(a, ":") {
+					x.names[n[len(n)-1]] = true
+				}
+			}
+		}
+	}
+	for i := 0; i+1 < len(ts); i++ {
+		switch t := ts[i]; {
+		case t.id("export"):
+			k := i + 1
+			if ts[k].id("default") {
+				k++
+			}
+			for k < len(ts) && (ts[k].id("async") || ts[k].id("abstract") || ts[k].id("declare")) {
+				k++
+			}
+			if k+1 >= len(ts) {
+				continue
+			}
+			switch {
+			case ts[k].id("function"), ts[k].id("class"):
+				x.parts = append(x.parts, [2]int{k, k + 1})
+				if ts[k+1].is("*") {
+					k++
+				}
+				if k+1 < len(ts) && ts[k+1].kind == lex.Ident {
+					x.names[ts[k+1].text] = true
+				}
+			case ts[k].id("const"), ts[k].id("let"), ts[k].id("var"):
+				if ts[k+1].kind == lex.Ident {
+					x.names[ts[k+1].text] = true
+				}
+			case ts[k].is("{"):
+				if e := w.mate(k, len(ts)); e+1 >= len(ts) || !ts[e+1].id("from") {
+					for _, a := range w.args(k, len(ts)) {
+						if n := w.idents(a); len(n) > 0 {
+							x.names[n[0]] = true
+						}
+					}
+				}
+			case ts[k-1].id("default"):
+				value(k)
+			}
+		case t.id("exports"):
+			p, n := w.chain(i, len(ts))
+			if n < len(ts) && ts[n].is("=") {
+				if len(p) > 1 {
+					x.names[p[len(p)-1]] = true
+				}
+				value(n + 1)
+			}
+		case t.kind == lex.Ident && ts[i+1].is("(") && !ts[i+1].tpl:
+			if e := w.mate(i+1, len(ts)); e+1 < len(ts) && ts[e+1].is("{") && !(i > 0 && ts[i-1].is(".")) {
+				continue // it is being written, not called
+			}
+			if p := w.prevSig(i); p >= 0 && ts[p].id("function") {
+				continue
+			}
+			x.calls[t.text] = true
+		}
+	}
+	return x
+}
+
+// public says whether others can call f.
+func (x *api) public(w *walker, f *fn) bool {
+	if len(x.names) == 0 && len(x.parts) == 0 || strings.HasPrefix(f.name, "_") || strings.HasPrefix(f.name, "#") {
+		return false
+	}
+	p := w.prevSig(f.at)
+	for p >= 0 && (w.ts[p].id("async") || w.ts[p].id("static") || w.ts[p].is("*")) {
+		p = w.prevSig(p)
+	}
+	if p >= 0 && (w.ts[p].id("private") || w.ts[p].id("protected") || w.ts[p].is("#")) {
+		return false
+	}
+	if x.names[f.name] {
+		return true
+	}
+	if c, ok := w.classAt(f.at); ok {
+		return x.names[c.name] || f.inner == 0 && x.inPart(c.a)
+	}
+	if x.names[f.owner] {
+		return true
+	}
+	if f.inner == 0 && x.inPart(f.at) {
+		return true
+	}
+	// a property of something, that this file never calls: it is there for others
+	return f.name != "" && p > 0 && (w.ts[p].is(":") || w.ts[p].is("=") && p > 1 && w.ts[p-2].is(".")) && !x.calls[f.name]
+}
+
+func (x *api) inPart(i int) bool {
+	for _, r := range x.parts {
+		if i >= r[0] && i < r[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// library finds what strangers can do to a file.
+func (w *walker) library() {
+	if w.lang != "js" || finding.IsTest(w.path) {
+		return
+	}
+	any := false
+	for _, f := range w.fns {
+		any = any || len(f.sinks) > 0
+	}
+	if !any {
+		return
+	}
+	made := w.proj != nil && w.proj.published(w.path)
+	x := w.exports()
+	for _, f := range w.fns {
+		if len(f.sinks) == 0 || !x.public(w, f) {
+			continue
+		}
+		for _, s := range f.sinks {
+			r, ok := asked[s.k]
+			if !ok || !s.part && s.k != kSlow || s.param >= len(f.params) {
+				continue
+			}
+			if !made {
+				if s.k != kCmd && s.k != kCode {
+					continue
+				}
+				r.sev = finding.Low
+			}
+			name := f.params[s.param]
+			msg := "This function is there for others to call, and it uses what they pass in as " + name + ". " + r.msg
+			if name == "" {
+				msg = "This function is there for others to call, and it uses what they pass in. " + r.msg
+			}
+			if s.k == kSlow {
+				msg += s.why
+				if s.hard > 2 {
+					r.sev = finding.Medium
+				}
+				if s.hard == 0 {
+					r.sev = finding.High
+				}
+			}
+			if w.hits["T2"+r.id[2:]+":"+itoa(s.line)].RuleID != "" {
+				continue // a user was seen to reach it
+			}
+			r.msg = msg
+			steps := append([]finding.Step{{Line: f.line, Note: "a caller passes in " + name}}, s.steps...)
+			w.report(r, tok{line: s.line, col: s.col}, append(steps, finding.Step{Line: s.line, Note: "reaches " + s.what}))
+		}
+	}
+}
+
+// report adds a finding, once for each line and rule.
+func (w *walker) report(r rule, at tok, steps []finding.Step) {
+	key := r.id + ":" + itoa(at.line)
+	if _, dup := w.hits[key]; dup {
+		return
+	}
+	sn := ""
+	if at.line >= 1 && at.line <= len(w.lines) {
+		sn = clip(strings.TrimSpace(w.lines[at.line-1]), 200)
+	}
+	w.order = append(w.order, key)
+	w.hits[key] = finding.Finding{RuleID: r.id, Title: r.title, Message: r.msg, Fix: r.fix, Severity: r.sev, CWE: r.cwe, OWASP: r.owasp,
+		Path: w.path, Line: at.line, Column: at.col, Snippet: sn, Trace: steps}
+}

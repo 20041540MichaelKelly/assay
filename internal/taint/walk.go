@@ -5,7 +5,6 @@
 package taint
 
 import (
-	"fmt"
 	"path"
 	"regexp"
 	"strings"
@@ -29,6 +28,8 @@ type origin struct {
 	fn, param int
 	k         kind
 	str       bool // a plain text field, such as req.query.name
+	part      bool // it has been put into a longer text
+	small     bool // a server takes no more than a few thousand characters of it
 	noObj     bool // can only arrive as text, never as an object
 	steps     []finding.Step
 }
@@ -61,6 +62,16 @@ func (v val) without(k kind) val {
 	return out
 }
 
+// inside says that the value is now a piece of a longer text.
+func (v val) inside() val {
+	out := v
+	out.from = append([]origin(nil), v.from...)
+	for i := range out.from {
+		out.from[i].part = true
+	}
+	return out
+}
+
 func (v val) step(line int, note string) val {
 	out := v
 	out.from = make([]origin, len(v.from))
@@ -81,6 +92,8 @@ next:
 		for i, p := range out.from {
 			if p.fn == o.fn && p.param == o.param {
 				out.from[i].k |= o.k
+				out.from[i].part = p.part || o.part
+				out.from[i].small = p.small && o.small
 				continue next
 			}
 		}
@@ -100,6 +113,12 @@ type fn struct {
 	ret    val
 	route  bool   // Python: has a route decorator
 	path   string // set when it is in another file
+	at     int    // the token it starts at
+	line   int
+	inner  int    // how many functions it is inside of
+	owner  string // see walker.owner
+	class  string // the class it makes objects of
+	a, b   int    // its body
 }
 
 type paramSink struct {
@@ -109,12 +128,17 @@ type paramSink struct {
 	col   int
 	what  string
 	steps []finding.Step
+	part  bool
+	why   string // kSlow: the evidence
+	hard  int    // kSlow: how fast the work grows; 0 is exponential
 }
 
 type scope struct {
 	vars   map[string]val
 	up     *scope
 	fn     *fn
+	owner  string            // which object "this" is
+	inner  int               // how many functions it is inside of
 	undo   []map[string]*val // per open block: what each changed name was before
 	route  bool
 	cbArgs map[string]val
@@ -196,6 +220,14 @@ type walker struct {
 	long    map[int]val     // see literal
 	fetches map[string]bool // see isFetch
 	where   int             // see browser
+
+	mods    map[string]string // JavaScript: a name here → what it is
+	selfs   map[string]bool   // other names for this
+	roles   map[string]string // other names for req and res
+	classes []class
+	inst    map[string]val // what methods leave in this.name
+	pats    map[string]*pattern
+	lits    map[[2]int]pattern // see written
 }
 
 type tooBig struct{}
@@ -239,6 +271,7 @@ func scanFile(f finding.File, proj *Project, hops int) (out []finding.Finding, f
 	w := &walker{lang: lang, sp: sp, path: f.Path, src: string(f.Content), lines: f.Lines(), needs: map[string]bool{},
 		byPos: map[int]*fn{}, byNam: map[string][]*fn{}, proj: proj, hops: hops, imports: map[string]binding{}, holds: map[string]binding{}}
 	w.ts, note = tokens(f)
+	w.mods, w.selfs, w.roles = nil, nil, nil
 	defer func() {
 		fns = w.fns
 		if r := recover(); r != nil {
@@ -262,6 +295,11 @@ func scanFile(f finding.File, proj *Project, hops int) (out []finding.Finding, f
 			w.instances()
 		}
 	}
+	if lang == "js" {
+		w.findNames()
+		w.findClasses()
+	}
+	w.findPatterns()
 	// Go round until what is known about each function stops changing, so the
 	// order functions are written in does not matter.
 	for round := 0; round < 5; round++ {
@@ -272,6 +310,8 @@ func scanFile(f finding.File, proj *Project, hops int) (out []finding.Finding, f
 			break
 		}
 	}
+	w.library()
+	w.merging()
 	return w.result(), w.fns, note
 }
 
@@ -617,6 +657,9 @@ func (w *walker) eval(a, b int, sc *scope, depth int) val {
 		out.slash = slash
 		first = false
 	}
+	if lit != "" && strings.TrimSpace(lit) != "" {
+		out = out.inside()
+	}
 	out.host = fixed
 	if texts > 1 { // together they may say more than each did
 		out.sql = out.sql || reSQL.MatchString(lit+" ")
@@ -670,7 +713,7 @@ func (w *walker) under(gs []guard, r [2]int, sc *scope, depth int) val {
 	if len(gs) == 0 {
 		return w.eval(r[0], r[1], sc, depth+1)
 	}
-	in := &scope{vars: map[string]val{}, up: sc, fn: sc.fn}
+	in := &scope{vars: map[string]val{}, up: sc, fn: sc.fn, owner: sc.owner, inner: sc.inner}
 	for _, g := range gs {
 		v, ok := sc.find(g.name)
 		if !ok {
@@ -776,6 +819,7 @@ func (w *walker) primary(i, end int, sc *scope, depth int) (val, int) {
 			return val{}, end
 		}
 		parts, i = w.chain(i, end)
+		parts = w.real(parts)
 		v = w.name(parts, t, sc)
 	default:
 		return val{}, i + 1
@@ -854,7 +898,7 @@ func (w *walker) awaited(n, end int, sc *scope) (val, int) {
 }
 
 func (w *walker) comprehension(q [][2]int, m int, sc *scope, depth int) val {
-	in := &scope{vars: map[string]val{}, up: sc, fn: sc.fn}
+	in := &scope{vars: map[string]val{}, up: sc, fn: sc.fn, owner: sc.owner, inner: sc.inner}
 	for _, r := range q[1:] {
 		p := w.splitAt(r[0], r[1], "in")
 		if len(p) < 2 {
@@ -920,6 +964,9 @@ func (w *walker) source(parts []string, line int, called bool) (val, bool) {
 	if w.sp.browser != nil && w.sp.browser.MatchString(name) {
 		k = kXSS | kRedirect | kCode
 	}
+	if k == 0 && w.sp.entry != nil && w.sp.entry.MatchString(name) && w.has(w.sp.entryIf) {
+		return val{from: []origin{{fn: -1, k: kPath, noObj: true, small: true, steps: []finding.Step{{Line: line, Note: clip(name, 60) + " is a name inside an archive, chosen by whoever made it"}}}}}, true
+	}
 	if k == 0 {
 		return val{}, false
 	}
@@ -931,7 +978,8 @@ func (w *walker) source(parts []string, line int, called bool) (val, bool) {
 	}
 	str := len(parts) >= 3 && (parts[1] == "query" || parts[1] == "params") && !called || called && parts[len(parts)-1] == "get"
 	noObj := len(parts) > 1 && (parts[1] == "params" || parts[1] == "headers" || parts[1] == "cookies" || parts[1] == "url") || called && parts[len(parts)-1] != "json" && parts[len(parts)-1] != "parseBody"
-	return val{from: []origin{{fn: -1, k: k, str: str, noObj: noObj, steps: []finding.Step{{Line: line, Note: "user input enters here: " + clip(name, 60)}}}}}, true
+	small := !(len(parts) > 1 && (parts[1] == "body" || parts[1] == "request" && len(parts) > 2 && parts[2] == "body") || called && (parts[len(parts)-1] == "json" || parts[len(parts)-1] == "text" || parts[len(parts)-1] == "formData" || parts[len(parts)-1] == "parseBody"))
+	return val{from: []origin{{fn: -1, k: k, str: str, noObj: noObj, small: small, steps: []finding.Step{{Line: line, Note: "user input enters here: " + clip(name, 60)}}}}}, true
 }
 
 func (w *walker) name(parts []string, t tok, sc *scope) val {
@@ -956,6 +1004,9 @@ func (w *walker) name(parts []string, t tok, sc *scope) val {
 		}
 	}
 	if x, ok := w.source(parts, t.line, false); ok {
+		return x
+	}
+	if x, ok := w.kept(parts, sc); ok {
 		return x
 	}
 	return val{}
@@ -1051,6 +1102,12 @@ func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth 
 	}
 	if w.sp.methSet[meth] && len(recv.from) > 0 {
 		v := recv
+		if (meth == "slice" || meth == "substring" || meth == "substr") && len(args) == 2 && w.number(args[1]) {
+			v = v.without(kSlow) // no longer than this
+		}
+		if meth == "join" || meth == "concat" {
+			v = v.inside()
+		}
 		if meth == "replace" || meth == "replaceAll" || meth == "concat" || meth == "join" {
 			for _, a := range args {
 				v = join(v, w.eval(w.kwarg(a), a[1], sc, depth+1))
@@ -1065,7 +1122,7 @@ func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth 
 		return v
 	}
 	if (meth == "join" || meth == "concat" || meth == "format") && len(args) > 0 { // [a, b].join(" ")
-		return recv
+		return recv.inside()
 	}
 	return val{}
 }
@@ -1250,33 +1307,26 @@ func (w *walker) hit(v val, k kind, at tok, what string, sc *scope) {
 			continue
 		}
 		r := rules[k]
+		if k == kSlow { // see slow
+			continue
+		}
 		if k == kSSRF && w.browser() {
 			r.title, r.sev = "Page loads data from an address a user picks", finding.Low
 			r.msg = "This runs in the browser, so it cannot reach your servers. But a link can make the page load and trust data from someone else's site."
 		}
-		steps := append(o.steps[:len(o.steps):len(o.steps)], finding.Step{Line: at.line, Note: "reaches " + what})
-		sn := ""
-		if at.line >= 1 && at.line <= len(w.lines) {
-			sn = clip(strings.TrimSpace(w.lines[at.line-1]), 200)
-		}
-		key := fmt.Sprintf("%s:%d", r.id, at.line)
-		if _, dup := w.hits[key]; !dup {
-			w.order = append(w.order, key)
-			w.hits[key] = finding.Finding{RuleID: r.id, Title: r.title, Message: r.msg, Fix: r.fix, Severity: r.sev, CWE: r.cwe, OWASP: r.owasp,
-				Path: w.path, Line: at.line, Column: at.col, Snippet: sn, Trace: steps}
-		}
+		w.report(r, at, append(o.steps[:len(o.steps):len(o.steps)], finding.Step{Line: at.line, Note: "reaches " + what}))
 	}
 }
 
 func (w *walker) paramHit(o origin, k kind, at tok, what string) {
 	f := w.fns[o.fn]
 	for _, s := range f.sinks {
-		if s.param == o.param && s.k == k && s.line == at.line {
+		if s.param == o.param && s.k == k && s.line == at.line && (s.part || !o.part) {
 			return
 		}
 	}
 	if len(f.sinks) < 64 {
-		f.sinks = append(f.sinks, paramSink{param: o.param, k: k, line: at.line, col: at.col, what: what, steps: o.steps})
+		f.sinks = append(f.sinks, paramSink{param: o.param, k: k, line: at.line, col: at.col, what: what, steps: o.steps, part: o.part})
 		w.dirty = true
 	}
 }
