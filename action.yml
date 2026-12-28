@@ -1,0 +1,62 @@
+name: Assay
+description: Grade what a push or pull request adds for security problems, A to F.
+
+inputs:
+  pass:
+    description: Lowest grade that passes, A, B, C or D. Empty keeps the setting from .assay.json, or C.
+    required: false
+    default: ""
+  report-only:
+    description: Set to true to report the grade without failing the job.
+    required: false
+    default: "false"
+  sarif:
+    description: File to write the SARIF report to, for upload to code scanning.
+    required: false
+    default: assay.sarif
+
+outputs:
+  grade:
+    description: The grade, A to F, or - when nothing could be graded.
+    value: ${{ steps.assay.outputs.grade }}
+  score:
+    description: The score, 0 to 100.
+    value: ${{ steps.assay.outputs.score }}
+  pass:
+    description: true when the grade meets the pass mark, otherwise false.
+    value: ${{ steps.assay.outputs.pass }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: stable
+        cache: false
+
+    - name: Build Assay
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        GOWORK=off GOFLAGS= CGO_ENABLED=0 go build -o "$RUNNER_TEMP/assay" ./cmd/assay
+
+    - name: Run Assay
+      id: assay
+      shell: bash
+      env:
+        INPUT_PASS: ${{ inputs.pass }}
+        INPUT_REPORT_ONLY: ${{ inputs.report-only }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+      run: |
+        args=(ci)
+        if [ -n "$INPUT_PASS" ]; then
+          args+=(--pass "$INPUT_PASS")
+        fi
+        if [ "$INPUT_REPORT_ONLY" = "true" ]; then
+          args+=(--report-only)
+        fi
+        if [ -n "$INPUT_SARIF" ]; then
+          args+=(--sarif "$INPUT_SARIF")
+        fi
+        "$RUNNER_TEMP/assay" "${args[@]}"
