@@ -2009,7 +2009,11 @@ func (w *walker) sinks(parts []string, open, end int, sc *scope) {
 				continue
 			}
 			if l := w.enters(from, a[1], s.kind, sc); l > 0 && l != at.line {
-				v = v.step(l, "put into the text here")
+				note := "put into the text here"
+				if w.ts[from].is("{") || w.ts[from].is("[") {
+					note = "handed over here"
+				}
+				v = v.step(l, note)
 			}
 			w.hit(v, s.kind, at, name+"()", sc)
 		}

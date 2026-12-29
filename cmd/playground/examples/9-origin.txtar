@@ -1,0 +1,29 @@
+Every website may read it
+want: T215
+-- before/src/server.js --
+import express from "express";
+import { orders } from "./orders.js";
+import { signedIn } from "./session.js";
+
+export const app = express();
+
+app.get("/orders", signedIn, async (req, res) => {
+  res.json(await orders.of(req.user.id));
+});
+-- after/src/server.js --
+import express from "express";
+import { orders } from "./orders.js";
+import { signedIn } from "./session.js";
+
+export const app = express();
+
+app.use((req, res, next) => {
+  const site = req.headers.origin;
+  res.set("Access-Control-Allow-Origin", site);
+  res.set("Access-Control-Allow-Credentials", "true");
+  next();
+});
+
+app.get("/orders", signedIn, async (req, res) => {
+  res.json(await orders.of(req.user.id));
+});

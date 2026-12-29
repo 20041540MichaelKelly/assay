@@ -1,0 +1,41 @@
+Anyone can become an admin
+want: T214
+-- before/app/api/profile/route.ts --
+import { prisma } from "@/lib/prisma";
+import { currentUser } from "@/lib/session";
+
+export async function PATCH(request: Request) {
+  const user = await currentUser();
+  const { name } = await request.json();
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { name },
+  });
+  return Response.json({ ok: true });
+}
+-- before/prisma/schema.prisma --
+model User {
+  id      String  @id @default(cuid())
+  name    String
+  isAdmin Boolean @default(false)
+}
+-- after/app/api/profile/route.ts --
+import { prisma } from "@/lib/prisma";
+import { currentUser } from "@/lib/session";
+
+export async function PATCH(request: Request) {
+  const user = await currentUser();
+  const changes = await request.json();
+  await prisma.user.update({
+    where: { id: user.id },
+    data: changes,
+  });
+  return Response.json({ ok: true });
+}
+-- after/prisma/schema.prisma --
+model User {
+  id      String  @id @default(cuid())
+  name    String
+  photo   String?
+  isAdmin Boolean @default(false)
+}
