@@ -16,6 +16,11 @@ import (
 //go:embed history.html
 var historyPage []byte
 
+// Stamp is the script that draws the mark, as a module. The playground uses it too.
+//
+//go:embed stamp.js
+var Stamp []byte
+
 type moment struct {
 	Commit  string `json:"c"`
 	Time    int64  `json:"t"`
@@ -87,7 +92,8 @@ func HistoryHTML(w io.Writer, t engine.Timeline, name string, now time.Time) err
 	if err != nil {
 		return err
 	}
-	_, err = w.Write(bytes.Replace(historyPage, []byte("/*DATA*/"), b, 1))
+	page := bytes.Replace(historyPage, []byte("/*STAMP*/"), bytes.ReplaceAll(Stamp, []byte("\nexport "), []byte("\n")), 1)
+	_, err = w.Write(bytes.Replace(page, []byte("/*DATA*/"), b, 1))
 	return err
 }
 

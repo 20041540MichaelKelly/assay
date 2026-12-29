@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/20041540MichaelKelly/assay/internal/engine"
+	"github.com/20041540MichaelKelly/assay/internal/report"
 )
 
 //go:embed page
@@ -72,6 +73,9 @@ func build(dir string) error {
 		return write(dir, p, b)
 	})
 	if err != nil {
+		return err
+	}
+	if err := write(dir, "stamp.js", report.Stamp); err != nil {
 		return err
 	}
 	list, err := examples(time.Now())
