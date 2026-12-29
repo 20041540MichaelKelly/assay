@@ -486,12 +486,12 @@ function choose(i, top) {
   if (e) {
     S.before = { ...e.before };
     S.after = { ...e.after };
-    S.result = e.result;
-    S.repairs = Object.fromEntries(Object.entries(e.repairs).map(([k, x]) => [k, { x, on: whole() }]));
-    const first = e.result.findings.flatMap((f) => [f.path, ...(f.trace || []).map((s) => s.path)]).filter(Boolean), all = Object.keys({ ...e.before, ...e.after });
+    S.result = e.result || NOTHING; // a push from a link was not graded before
+    S.repairs = Object.fromEntries(Object.entries(e.repairs || {}).map(([k, x]) => [k, { x, on: whole() }]));
+    const first = S.result.findings.flatMap((f) => [f.path, ...(f.trace || []).map((s) => s.path)]).filter(Boolean), all = Object.keys({ ...e.before, ...e.after });
     const changed = all.filter((p) => e.before[p] !== e.after[p]);
     S.order = [...new Set([...first, ...changed, ...all])];
-    S.pick = e.result.findings[0]?.fingerprint || "";
+    S.pick = S.result.findings[0]?.fingerprint || "";
   } else {
     S.before = {};
     S.after = { "app.js": "" };
@@ -524,6 +524,33 @@ $("pen").onclick = () => {
   if (on) $("stack").querySelector("textarea")?.focus();
   else document.activeElement?.blur();
 };
+
+// ---- a link that holds the whole push ----
+
+// It stands behind the # of the address, the part that a browser keeps to itself.
+async function pack(o) {
+  const b = new Uint8Array(await new Response(new Blob([JSON.stringify(o)]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+  return btoa(Array.from(b, (c) => String.fromCharCode(c)).join("")).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+async function unpack(t) {
+  const b = Uint8Array.from(atob(t.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
+  const o = JSON.parse(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text());
+  const files = (m) => Object.fromEntries(Object.entries(m || {}).filter(([k, v]) => k.length <= 200 && typeof v === "string").slice(0, 40));
+  return { before: files(o.before), after: files(o.after) };
+}
+
+if (self === top && typeof CompressionStream === "function") {
+  $("link").hidden = false;
+  $("link").onclick = async () => {
+    const url = location.href.split("#")[0] + "#c=" + await pack({ before: S.before, after: S.after });
+    history.replaceState(null, "", url);
+    let done = "It is in the address bar";
+    try { await navigator.clipboard.writeText(url); done = "Copied"; } catch { /* the address bar has it */ }
+    $("link").textContent = done;
+    setTimeout(() => { $("link").textContent = "Copy a link to this"; }, 2200);
+  };
+}
+
 let wide = 0;
 new ResizeObserver(() => { const w = $("stack").offsetHeight + innerWidth * 1e4; if (w !== wide) { wide = w; thread(false); } }).observe($("stack"));
 document.fonts?.ready.then(() => thread(false));
@@ -536,5 +563,29 @@ const own = button("", "Your own code", () => choose(-1, false));
 own.dataset.at = -1;
 $("pushes").append(own);
 
-choose(0);
+let first = 0;
+if (location.hash.startsWith("#c=")) {
+  try {
+    const e = await unpack(location.hash.slice(3)), b = button("", "The push from the link", () => choose(first, false));
+    first = list.push({ name: "The push from the link", ...e }) - 1;
+    b.dataset.at = first;
+    $("pushes").prepend(b);
+  } catch { /* a broken link shows the first example */ }
+}
+choose(first);
 engine.start();
+
+// keep is for a host that shows this page in a frame and wants to hold on to
+// what was typed.
+export const keep = {
+  get: () => ({ at: S.at, before: S.before, after: S.after, order: S.order }),
+  set(s) {
+    if (!s?.after || s.at >= list.length) return;
+    choose(s.at);
+    S.before = s.before;
+    S.after = s.after;
+    S.order = s.order;
+    files();
+    grade();
+  },
+};
