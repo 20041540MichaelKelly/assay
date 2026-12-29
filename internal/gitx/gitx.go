@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Repo is a git repository on disk.
@@ -161,6 +162,42 @@ func (r Repo) Commits(head string, not []string, max int) (list []string, more b
 }
 
 // Change is one file a diff touches.
+// Moment is one commit in a line of commits.
+type Moment struct {
+	Commit, Parent string // Parent is "" for the first commit of all
+	Time           time.Time
+	Subject        string
+}
+
+// Line lists the last max commits on the way to head, oldest first. Of a merge
+// it follows the first parent only, so a branch counts as the one commit that
+// brought it in. more says that there are older ones.
+func (r Repo) Line(head string, max int) (list []Moment, more bool, err error) {
+	b, err := r.run("log", "--first-parent", "--format=%H%x00%P%x00%ct%x00%s", "-n", strconv.Itoa(max+1), head, "--")
+	if err != nil {
+		return nil, false, err
+	}
+	for _, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		f := strings.SplitN(l, "\x00", 4)
+		if len(f) != 4 {
+			continue
+		}
+		m := Moment{Commit: f[0], Subject: f[3]}
+		m.Parent, _, _ = strings.Cut(f[1], " ")
+		if n, err := strconv.ParseInt(f[2], 10, 64); err == nil {
+			m.Time = time.Unix(n, 0).UTC()
+		}
+		list = append(list, m)
+	}
+	if len(list) > max {
+		list, more = list[:max], true
+	}
+	for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
+		list[i], list[j] = list[j], list[i]
+	}
+	return list, more, nil
+}
+
 type Change struct {
 	Status           byte // A, M, D, R, C, T
 	Old, New         string

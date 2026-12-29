@@ -297,6 +297,7 @@ func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
 	// the branch left main, so nobody is blamed for other people's commits.
 	base, whole := gitx.EmptyTree, false
 	switch {
+	case p.Exact && p.Base == gitx.EmptyTree: // everything there is
 	case old != "" && (p.ToMain || p.Exact): // even after a force push: what main had and lost matters
 		base = old
 	case old != "" && repo.IsAncestor(old, head) && (main == "" || !mergedMain(repo, main, old, head)):
@@ -394,7 +395,7 @@ func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
 	})
 	gradedN, unchecked := 0, 0
 	gone := pool{}
-	var fresh []finding.Finding
+	var fresh, away []finding.Finding
 	for i, f := range files {
 		was, now := all[2*i], all[2*i+1]
 		have := pool{}
@@ -413,10 +414,25 @@ func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
 			}
 			if !have.take(x) {
 				fresh = append(fresh, x)
+			} else if f.change.Old != "" && f.change.Old != x.Path { // the file has a new name
+				o := x
+				o.Path = f.change.Old
+				res.Edited = append(res.Edited, finding.Edited{Was: o, Now: x})
 			}
 		}
 		for k, l := range have {
 			gone[k] = append(gone[k], l...)
+		}
+		if len(have) > 0 {
+			is := pool{}
+			for _, x := range now.fs {
+				is.add(x)
+			}
+			for _, x := range was.fs {
+				if !is.take(x) && !finding.IsTest(x.Path) {
+					away = append(away, x)
+				}
+			}
 		}
 		if f.change.NewBlob == "" {
 			if f.change.NewMode == "120000" || f.change.NewMode == "160000" {
@@ -455,9 +471,27 @@ func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
 		res.Notes = append(res.Notes, count(binaries, "binary file")+" not checked.")
 	}
 	var found []finding.Finding
+	moved := pool{}
+	var shifted []finding.Finding
 	for _, x := range fresh { // the same line taken out of another file has only moved
 		if !gone.take(x) {
 			found = append(found, x)
+		} else {
+			moved.add(x)
+			shifted = append(shifted, x)
+		}
+	}
+	for _, x := range away {
+		if !moved.take(x) {
+			res.Fixed = append(res.Fixed, x)
+			continue
+		}
+		for i, y := range shifted {
+			if key(x) == key(y) {
+				res.Edited = append(res.Edited, finding.Edited{Was: x, Now: y})
+				shifted = append(shifted[:i:i], shifted[i+1:]...)
+				break
+			}
 		}
 	}
 	found = append(found, removed(files, before, is.file)...)
@@ -492,8 +526,20 @@ func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
 			x.Message += " This file did not change; code that it calls did."
 			found = append(found, x)
 		}
+		is := pool{}
+		for _, x := range again[i+1].fs {
+			is.add(x)
+		}
+		for _, x := range again[i].fs {
+			if !is.take(x) && !finding.IsTest(x.Path) {
+				res.Fixed = append(res.Fixed, x)
+			}
+		}
 		called = append(called, twice[i])
 	}
+
+	fixed, edited := really(res.Fixed, found)
+	res.Fixed, res.Edited = fixed, append(res.Edited, edited...)
 
 	hist, n, missed, err := history(repo, blobs, head, base, old, main, p.ToMain || p.Exact, cfg, all, files)
 	if err != nil {
@@ -545,6 +591,27 @@ func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
 	}
 	finish(&res, found, comments, func(ig finding.Ignored) bool { return trusted[ignoreKey(ig, comments, text)] }, cfg, bl, p.Now, grade.Input{Graded: gradedN, Unchecked: unchecked})
 	return res, nil
+}
+
+// really drops the problems that are not gone but only look different now: the
+// line was edited, and it is reported again.
+func really(fixed, found []finding.Finding) (out []finding.Finding, edited []finding.Edited) {
+	again := map[string][]finding.Finding{}
+	for _, x := range found {
+		k := x.RuleID + "\x00" + x.Path
+		again[k] = append(again[k], x)
+	}
+	for _, x := range fixed {
+		k := x.RuleID + "\x00" + x.Path
+		if l := again[k]; len(l) > 0 {
+			edited = append(edited, finding.Edited{Was: x, Now: l[0]})
+			again[k] = l[1:]
+			continue
+		}
+		out = append(out, x)
+	}
+	finding.Sort(out)
+	return out, edited
 }
 
 func hasIgnore(b []byte) bool { return bytes.Contains(b, []byte("assay:ignore")) }

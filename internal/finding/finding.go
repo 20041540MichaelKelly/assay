@@ -96,6 +96,9 @@ type Skipped struct {
 	Reason string `json:"reason"`
 }
 
+// Edited is a problem whose line was changed without solving it.
+type Edited struct{ Was, Now Finding }
+
 // Result is everything a report needs.
 type Result struct {
 	Tool     string    `json:"tool"`    // "assay"
@@ -108,6 +111,8 @@ type Result struct {
 	Files    int       `json:"files"`
 	Lines    int       `json:"lines"`
 	Findings []Finding `json:"findings"`
+	Fixed    []Finding `json:"fixed,omitempty"` // problems that were there before the push and are gone now
+	Edited   []Edited  `json:"-"`               // problems that are still there, on a line that changed
 	Ignored  []Ignored `json:"ignored"`
 	Skipped  []Skipped `json:"skipped"`
 	Notes    []string  `json:"notes"` // e.g. "this push edits .assay.json; the old settings were used"
