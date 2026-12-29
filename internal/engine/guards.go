@@ -120,6 +120,8 @@ func switchedOff(lines []string) {
 }
 
 var (
+	reJSRoute = regexp.MustCompile("(?:^|[^\\w.])(?:app|api|server|fastify|\\w*[rR]outer|\\w*[rR]outes)\\.(get|post|put|patch|delete|all)\\(\\s*(?:[\"'`]([^\"'`]*)[\"'`])")
+	rePyRoute = regexp.MustCompile(`^\s*@\w+(?:\.\w+)*\.(?:route|get|post|put|patch|delete)\(\s*[rf]?["']([^"']*)["']`)
 	reCompare = regexp.MustCompile(`(?i)\b(?:path\.)?base(?:name)?\([^()]*\)\s*(?:\.(?:startsWith|endsWith|includes|match|toLowerCase|startswith|endswith)\(|[!=]=)`)
 	reSession = regexp.MustCompile(`(?:\bif\s*\(|\bif\s+|&&|\|\||\?\?)\s*!?\s*(?:\w+\.)*(?:session|user|userId)\b`)
 	reLiteral = regexp.MustCompile("[\"'`]([^\"'`]{2,})[\"'`]")

@@ -53,7 +53,13 @@ func (t *tree) file(p string) (finding.File, bool) {
 }
 
 func (t *tree) project() *taint.Project {
-	return &taint.Project{Read: t.file, List: func(d string) []string { return t.dirs[d] }}
+	return &taint.Project{Read: t.file, List: func(d string) []string { return t.dirs[d] }, Files: func() []string {
+		out := make([]string, 0, len(t.blobs))
+		for p := range t.blobs {
+			out = append(out, p)
+		}
+		return out
+	}}
 }
 
 // commitTree reads a commit's files through one git process.

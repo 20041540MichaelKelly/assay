@@ -84,7 +84,7 @@ func scan(f finding.File, p *taint.Project) scanned {
 		f    finding.File
 		scan func(finding.File) []finding.Finding
 	}
-	steps := []step{{f, findSecrets}, {js, rules.New().Scan}, {js, redos.Scan}, {js, openRoutes}}
+	steps := []step{{f, findSecrets}, {js, rules.New().Scan}, {js, redos.Scan}, {f, p.OpenRoutes}}
 	bundle := isBundle(f)
 	if bundle {
 		steps = steps[:1]

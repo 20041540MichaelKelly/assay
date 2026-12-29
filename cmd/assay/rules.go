@@ -44,7 +44,7 @@ var protectionRules = []ruleRow{
 	{"G305", finding.Medium, "CWE-693", "Security headers removed"},
 	{"G306", finding.High, "CWE-862", "Row level security removed"},
 	{"G307", finding.High, "CWE-693", "Security check removed from CI"},
-	{"G308", finding.Medium, "CWE-862", "Route without the login check its neighbours have"},
+	{"G308", finding.Medium, "CWE-862", "Route without the login check the others have"},
 }
 
 // listRules prints every rule, sorted by ID.

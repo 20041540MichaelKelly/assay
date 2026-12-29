@@ -246,6 +246,8 @@ type walker struct {
 	inst    map[string]val // what methods leave in this.name
 	pats    map[string]*pattern
 	lists   map[string]bool    // names for lists of keys
+	defs    map[string][2]int  // see define
+	out     *module            // what the file exports; see lookup
 	bodies  map[int]int        // where the body of a function begins → where the function does
 	lits    map[[2]int]pattern // see written
 }

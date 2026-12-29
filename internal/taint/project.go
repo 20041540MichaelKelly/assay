@@ -19,10 +19,17 @@ type Project struct {
 	Read func(path string) (finding.File, bool)
 	// List returns the names of the files in a folder.
 	List func(dir string) []string
+	// Files returns the paths of all files; nil when there is only one.
+	Files func() []string
 
 	mu    sync.Mutex
 	cache map[string]*module
 	files int
+
+	houseLock sync.Mutex // for what follows; see enter
+	house     *house
+	outlines  map[string]*walker
+	routed    map[string][]string
 }
 
 const (
