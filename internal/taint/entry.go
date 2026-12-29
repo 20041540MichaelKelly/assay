@@ -21,6 +21,8 @@ type Entry struct {
 	Asks   bool   // it turns people away itself
 	Open   bool   // its name says that it is for everybody
 	Hidden bool   // its code is somewhere this cannot see
+
+	asked int // the line where it turns people away itself, or 0
 }
 
 // Call is one name that an entry uses.
@@ -29,6 +31,7 @@ type Call struct {
 	Line  int
 	Front bool // it stands in front of the handler, as middleware or a decorator
 	wide  bool // it stands in front of all of them, as app.use(…) does
+	whole bool // it is handed the whole request, so it may do the asking
 }
 
 var (
@@ -73,11 +76,34 @@ func (w *walker) collect(e *Entry, a, b int, bare bool) {
 		parts, n := w.chain(i, b)
 		if n < b && w.ts[n].is("(") || bare && (n >= b || w.ts[n].kind == lex.Newline || w.ts[n].kind == lex.Punct && strings.Contains(",)]};", w.ts[n].text)) {
 			if len(e.Calls) < 200 && !(parts[0] == "require" && w.lang == "js") {
-				e.Calls = append(e.Calls, Call{Name: dotted(parts), Line: w.ts[i].line})
+				e.Calls = append(e.Calls, Call{Name: dotted(parts), Line: w.ts[i].line, whole: n < b && w.takesRequest(n)})
 			}
 		}
 	}
-	e.Asks = e.Asks || w.asks(a, b)
+	if at := w.asksAt(a, b); at >= 0 {
+		e.Asks = true
+		if e.asked == 0 {
+			e.asked = w.ts[at].line
+		}
+	}
+}
+
+var reRequest = regexp.MustCompile(`^(?:_?req|_?request|event|ctx|context|info|r|c|session|cookies|headers|locals|user)$`)
+
+// takesRequest says whether the call whose arguments open at i is handed the
+// request itself, or what says who sent it.
+func (w *walker) takesRequest(i int) bool {
+	if !w.ts[i].is("(") || w.ts[i].mate < 0 {
+		return false
+	}
+	for k := i + 1; k < w.ts[i].mate; k++ {
+		if t := w.ts[k]; t.mate > k {
+			k = t.mate
+		} else if t.kind == lex.Ident && reRequest.MatchString(t.text) && !w.ts[k-1].is(".") && !w.ts[k+1].is(".") {
+			return true
+		}
+	}
+	return false
 }
 
 // front is look for what stands in front of the handler.
@@ -90,23 +116,25 @@ func (w *walker) front(e *Entry, a, b int) {
 }
 
 // asks says whether the range [a, b) can turn somebody away.
-func (w *walker) asks(a, b int) bool {
+func (w *walker) asks(a, b int) bool { return w.asksAt(a, b) >= 0 }
+
+func (w *walker) asksAt(a, b int) int {
 	for i := a; i < b && i < len(w.ts); i++ {
 		switch t := w.ts[i]; t.kind {
 		case lex.Number:
 			if t.text == "401" || t.text == "403" {
-				return true
+				return i
 			}
 		case lex.Ident, lex.String:
 			if len(t.text) < 60 && reTurnedAway.MatchString(t.text) {
-				return true
+				return i
 			}
 			if t.kind == lex.String && len(t.text) < 120 && reLoginPage.MatchString(t.text) && w.inRedirect(i) {
-				return true
+				return i
 			}
 		}
 	}
-	return false
+	return -1
 }
 
 // inRedirect says whether the text at i is where a redirect goes.
@@ -1150,4 +1178,72 @@ func (p *Project) Checks(f finding.File) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Lost is a route that turned people away before a push and does not any more.
+type Lost struct {
+	What string // "DELETE /api/notes/[id]"
+	By   string // the function that did it; "" when the route did it itself
+	Was  int    // the line in the old file that did it
+	Line int    // where the route is now
+}
+
+// Opened finds the routes of a changed file that lost their check. It says
+// nothing about a route that hands the request to code it cannot see.
+func Opened(before *Project, old finding.File, after *Project, now finding.File) (out []Lost) {
+	if finding.IsTest(old.Path) || finding.IsTest(now.Path) {
+		return nil
+	}
+	is, leave := after.enter()
+	routes := map[string]Entry{}
+	twice := map[string]bool{}
+	for _, e := range is.entries(now.Path) {
+		k := e.routeKey(old.Path != now.Path)
+		if _, ok := routes[k]; ok {
+			twice[k] = true
+		}
+		if _, _, ok := is.guarded(now.Path, e); ok || e.Hidden || is.unsure(now.Path, e) {
+			e.Asks = true
+		}
+		routes[k] = e
+	}
+	leave()
+	was, leave := before.enter()
+	defer leave()
+	for _, e := range was.entries(old.Path) {
+		k := e.routeKey(old.Path != now.Path)
+		n, there := routes[k]
+		if !there || twice[k] || n.Asks {
+			continue
+		}
+		l := Lost{What: n.What, Was: e.asked, Line: n.Line}
+		if !e.Asks {
+			c, g, ok := was.guarded(old.Path, e)
+			if !ok || !g.asks { // only its name said so; the rules for names look at that
+				continue
+			}
+			l.By, l.Was = base(c.Name), c.Line
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// routeKey finds the same route again. In a file with a new name, its address may be new too.
+func (e Entry) routeKey(moved bool) string {
+	if moved {
+		verb, _, _ := strings.Cut(e.What, " ")
+		return e.Kind + " " + verb
+	}
+	return e.Kind + " " + e.What
+}
+
+// unsure says that something which may do the asking cannot be read.
+func (h *house) unsure(file string, e Entry) bool {
+	for _, c := range e.Calls {
+		if c.Name != "" && (c.whole || c.Front) && !h.gateAt(file, c.Name, 0).known {
+			return true
+		}
+	}
+	return false
 }

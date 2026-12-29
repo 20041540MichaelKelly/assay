@@ -349,6 +349,8 @@ type Blobs struct {
 	cmd *exec.Cmd
 	in  io.WriteCloser
 	out *bufio.Reader
+
+	stopped bool
 }
 
 // OpenBlobs starts a reader. Close it when done.
@@ -365,7 +367,7 @@ func (r Repo) OpenBlobs() (*Blobs, error) {
 	if err := c.Start(); err != nil {
 		return nil, err
 	}
-	return &Blobs{c, in, bufio.NewReaderSize(out, 1<<16)}, nil
+	return &Blobs{cmd: c, in: in, out: bufio.NewReaderSize(out, 1<<16)}, nil
 }
 
 // Read returns a file's content. big is true, and the content nil, when it is over MaxBlob.
@@ -373,6 +375,7 @@ func (b *Blobs) Read(id string) (content []byte, big bool, err error) {
 	if !reSHA.MatchString(id) {
 		return nil, false, errors.New("not a blob ID")
 	}
+	b.stopped = true // unless it gets to the end of the answer
 	if _, err := io.WriteString(b.in, id+"\n"); err != nil {
 		return nil, false, err
 	}
@@ -382,6 +385,7 @@ func (b *Blobs) Read(id string) (content []byte, big bool, err error) {
 	}
 	f := strings.Fields(head)
 	if len(f) != 3 {
+		b.stopped = false
 		return nil, false, fmt.Errorf("git has no content for %s", id)
 	}
 	n, err := strconv.ParseInt(f[2], 10, 64)
@@ -390,6 +394,7 @@ func (b *Blobs) Read(id string) (content []byte, big bool, err error) {
 	}
 	if n > MaxBlob || f[1] != "blob" {
 		_, err = io.CopyN(io.Discard, b.out, n+1)
+		b.stopped = err != nil
 		return nil, true, err
 	}
 	content = make([]byte, n)
@@ -397,8 +402,12 @@ func (b *Blobs) Read(id string) (content []byte, big bool, err error) {
 		return nil, false, err
 	}
 	_, err = b.out.ReadByte()
+	b.stopped = err != nil
 	return content, false, err
 }
+
+// Stopped says that the reader broke off in the middle, so it cannot go on.
+func (b *Blobs) Stopped() bool { return b.stopped }
 
 // Close stops the reader.
 func (b *Blobs) Close() { b.in.Close(); b.cmd.Wait() }

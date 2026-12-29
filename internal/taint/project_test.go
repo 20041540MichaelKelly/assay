@@ -105,7 +105,7 @@ func TestTraceAcrossFiles(t *testing.T) {
 	for _, s := range fs[0].Trace {
 		got = append(got, s.Path+":"+itoa(s.Line)+" "+s.Note)
 	}
-	want := ":3 user input enters here: req.query.n|:3 passed to svc()|src/svc.ts:3 stored in t|src/svc.ts:4 passed to findUser()|:3 reaches db.query() in src/repo.ts:3"
+	want := ":3 user input enters here: req.query.n|:3 passed to svc()|src/svc.ts:3 stored in t|src/svc.ts:4 passed to findUser()|src/repo.ts:3 reaches db.query()"
 	if fs[0].Line != 3 || fs[0].Path != "src/r.ts" || strings.Join(got, "|") != want {
 		t.Errorf("line %d\n got %s\nwant %s", fs[0].Line, strings.Join(got, "|"), want)
 	}

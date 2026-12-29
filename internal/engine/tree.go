@@ -119,7 +119,7 @@ func callers(repo gitx.Repo, head string, before, after *taint.Project, newTree 
 		}
 		for _, p := range changedPaths {
 			f, ok := newTree.file(p)
-			if !ok {
+			if !ok || f.IsBundle() {
 				continue
 			}
 			was, known := old[p]

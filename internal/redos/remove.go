@@ -191,3 +191,33 @@ func (p *program) first(in []rune) (s, e int, ok bool) {
 	}
 	return -1, -1, true
 }
+
+// Try is one run of a pattern on its worst input.
+type Try struct{ Length, Steps int }
+
+// Climb runs a pattern on longer and longer worst inputs, and counts the steps
+// each one takes. It stops at limit steps.
+func (v Verdict) Climb(pattern, flags string, python bool, limit int) (out []Try) {
+	p := build(pattern, flags, python)
+	if p == nil || v.Pump == "" {
+		return nil
+	}
+	for n := 1; len(out) < 60; n = max(n+1, n*9/8) {
+		in := []rune(v.Input(n))
+		m := &machine{program: p, in: in, mem: make([]int, p.slots), limit: limit}
+		for at := 0; at <= len(in) && !m.over; at++ {
+			for i := range m.mem {
+				m.mem[i] = -1
+			}
+			m.stack = m.stack[:0]
+			if _, ok := m.run(0, at, -1); ok {
+				break
+			}
+		}
+		out = append(out, Try{len(in), min(m.steps, limit)})
+		if m.over {
+			break
+		}
+	}
+	return out
+}

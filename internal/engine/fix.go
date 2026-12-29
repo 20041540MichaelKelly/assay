@@ -18,6 +18,7 @@ import (
 // Repair is a change that was tried on a copy and does away with a problem.
 type Repair struct {
 	Finding finding.Finding `json:"finding"`
+	File    string          `json:"file"` // the file that changes; where the problem is, or where it ends up
 	Did     string          `json:"did"`
 	Then    string          `json:"then,omitempty"`
 	Before  string          `json:"-"` // the file before this repair
@@ -39,9 +40,9 @@ func (r Repairs) Patch() string {
 	first := map[string]string{}
 	var paths []string
 	for _, x := range r.Done {
-		if _, ok := first[x.Finding.Path]; !ok {
-			first[x.Finding.Path] = x.Before
-			paths = append(paths, x.Finding.Path)
+		if _, ok := first[x.File]; !ok {
+			first[x.File] = x.Before
+			paths = append(paths, x.File)
 		}
 	}
 	var b strings.Builder
@@ -80,7 +81,7 @@ func newRepairer(t *tree) *repairer {
 // Each repair is applied to a copy and the copy is graded again. It counts only
 // when the problem is gone, nothing new came in, and the file still reads as a
 // program.
-func (r *repairer) one(p string, want func(finding.Finding) bool, keep func(before, after []byte) bool) (done []Repair, left []finding.Finding) {
+func (r *repairer) one(p string, want func(finding.Finding) bool, keep func(path string, src []byte) bool) (done []Repair, left []finding.Finding) {
 	f, ok := r.o.project().Read(p)
 	if !ok {
 		return nil, nil
@@ -113,40 +114,96 @@ func (r *repairer) one(p string, want func(finding.Finding) bool, keep func(befo
 			g := f
 			g.Content = src
 			r.o.over[p] = g
-			if !better(now, scan(g, r.o.project()).fs, x) || keep != nil && !keep(f.Content, src) {
+			if !better(now, scan(g, r.o.project()).fs, x) || keep != nil && !keep(p, src) {
 				r.o.over[p] = f
 				continue
 			}
 			x.Raw = ""
-			done = append(done, Repair{Finding: x, Did: patch.Did, Then: patch.Then, Before: string(f.Content), After: string(src), Diff: Diff(p, f.Content, src, 1)})
+			done = append(done, Repair{Finding: x, File: p, Did: patch.Did, Then: patch.Then, Before: string(f.Content), After: string(src), Diff: Diff(p, f.Content, src, 1)})
 			f, found = g, true
 			break
 		}
 		if !found {
+			if y, ok := r.whereItEnds(f, x, now, keep); ok {
+				done = append(done, y)
+				continue
+			}
 			left = append(left, x)
 		}
 	}
 	return done, left
 }
 
+var reCall = regexp.MustCompile(`[\w$]+\s*\(`)
+
+// whereItEnds repairs a problem in the file that the input ends up in, when it
+// comes in through f and does its damage in another one.
+func (r *repairer) whereItEnds(f finding.File, x finding.Finding, now []finding.Finding, keep func(string, []byte) bool) (Repair, bool) {
+	if len(x.Trace) == 0 {
+		return Repair{}, false
+	}
+	end := x.Trace[len(x.Trace)-1]
+	g, ok := r.o.project().Read(end.Path)
+	if !ok || end.Path == f.Path || finding.IsTest(end.Path) {
+		return Repair{}, false
+	}
+	lines := g.Lines()
+	if end.Line < 1 || end.Line > len(lines) {
+		return Repair{}, false
+	}
+	there := scan(g, r.o.project()).fs
+	for _, at := range reCall.FindAllStringIndex(lines[end.Line-1], 20) {
+		y := x
+		y.Path, y.Line, y.Column, y.Trace, y.Snippet = end.Path, end.Line, at[0]+1, nil, strings.TrimSpace(lines[end.Line-1])
+		for _, patch := range fix.Propose(g, y, fix.Project{Uses: r.uses}) {
+			src, ok := patch.Apply(g.Content)
+			if !ok {
+				continue
+			}
+			src = fix.Tidy(g.Lang, src)
+			if bytes.Equal(src, g.Content) || !fix.Sound(g.Lang, g.Content, src) {
+				continue
+			}
+			h := g
+			h.Content = src
+			r.o.over[end.Path] = h
+			if !better(now, scan(f, r.o.project()).fs, x) || worse(there, scan(h, r.o.project()).fs) || keep != nil && !keep(end.Path, src) {
+				r.o.over[end.Path] = g
+				continue
+			}
+			x.Raw = ""
+			return Repair{Finding: x, File: end.Path, Did: patch.Did, Then: patch.Then, Before: string(g.Content), After: string(src), Diff: Diff(end.Path, g.Content, src, 1)}, true
+		}
+	}
+	return Repair{}, false
+}
+
+// sum is how much of one kind there is.
+type sum struct{ n, weight int }
+
+func sums(fs []finding.Finding) map[string]sum {
+	m := map[string]sum{}
+	for _, f := range fs {
+		s := m[f.RuleID]
+		m[f.RuleID] = sum{s.n + 1, s.weight + 1<<(3*max(f.Severity, 0))}
+	}
+	return m
+}
+
 // better says whether x is gone, or at least less bad, and nothing came in for it.
 func better(was, now []finding.Finding, x finding.Finding) bool {
-	type sum struct{ n, weight int }
-	a, b := map[string]sum{}, map[string]sum{}
-	add := func(m map[string]sum, fs []finding.Finding) {
-		for _, f := range fs {
-			s := m[f.RuleID]
-			m[f.RuleID] = sum{s.n + 1, s.weight + 1<<(3*max(f.Severity, 0))}
-		}
-	}
-	add(a, was)
-	add(b, now)
-	for id, s := range b {
+	return !worse(was, now) && sums(now)[x.RuleID].weight < sums(was)[x.RuleID].weight
+}
+
+// worse says whether there is more of anything than before.
+func worse(was, now []finding.Finding) bool {
+	a := sums(was)
+	for id, s := range sums(now) {
 		if s.n > a[id].n || s.weight > a[id].weight {
-			return false
+			return true
 		}
 	}
-	return b[x.RuleID].weight < a[x.RuleID].weight
+	return false
 }
 
 // FixFolder looks for repairs to the problems in a folder. only narrows them
@@ -192,15 +249,11 @@ func FixFolder(dir string, now time.Time, only func(finding.Finding) bool, keep 
 	}
 	sort.Strings(files)
 	for _, p := range files {
-		var ask func(_, src []byte) bool
-		if keep != nil {
-			ask = func(_, src []byte) bool { return keep(p, src) }
-		}
-		done, left := r.one(p, func(x finding.Finding) bool { return reported[p][x.RuleID+"\x00"+x.LineText()] }, ask)
+		done, left := r.one(p, func(x finding.Finding) bool { return reported[p][x.RuleID+"\x00"+x.LineText()] }, keep)
 		out.Done = append(out.Done, done...)
 		out.Left = append(out.Left, left...)
-		if len(done) > 0 {
-			out.Files[p] = r.o.over[p].Content
+		for _, x := range done {
+			out.Files[x.File] = r.o.over[x.File].Content
 		}
 	}
 	if out.After = res; len(out.Files) > 0 {

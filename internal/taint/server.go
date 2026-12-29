@@ -54,7 +54,7 @@ func (w *walker) turned(v val, at tok, what string) {
 	}
 	for _, o := range v.from {
 		if o.fn < 0 && o.k&kOwn != 0 {
-			w.report(ownPath, at, append(o.steps[:len(o.steps):len(o.steps)], finding.Step{Line: at.line, Note: "reaches " + what}))
+			w.report(ownPath, at, append(o.steps[:len(o.steps):len(o.steps)], reaches(what, at.line)))
 			return
 		}
 	}

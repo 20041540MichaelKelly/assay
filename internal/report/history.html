@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security history</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #e9ecee; --surface: #f8f9fa; --ink: #15191c; --ink-2: #566068; --line: #d3d9dd; --track: #e6eaec;
+  --critical: #dc3c3d; --high: #e36d34; --medium: #d99400; --low: #8a959c; --score: #2b6f8f; --good: #0b7a1b;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0f1214; --surface: #171b1e; --ink: #eceff1; --ink-2: #9aa5ac; --line: #2c3338; --track: #20262a;
+    --critical: #e5595a; --high: #ec8250; --medium: #d9a21b; --low: #7c878e; --score: #6fb4d2; --good: #35b84a;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0f1214; --surface: #171b1e; --ink: #eceff1; --ink-2: #9aa5ac; --line: #2c3338; --track: #20262a;
+  --critical: #e5595a; --high: #ec8250; --medium: #d9a21b; --low: #7c878e; --score: #6fb4d2; --good: #35b84a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 980px; margin: 0 auto; padding: 28px 18px 60px; }
+h1 { font-size: clamp(1.5rem, 5vw, 2.1rem); line-height: 1.15; margin: 0 0 6px; letter-spacing: -.01em; text-wrap: balance; }
+h2 { font-size: 1.06rem; margin: 0 0 2px; }
+p { margin: 0; }
+.sub { color: var(--ink-2); font-size: .93rem; }
+header { display: flex; gap: 18px; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; }
+.mark { flex: none; text-align: center; }
+.mark b { display: grid; place-items: center; width: 66px; height: 66px; font: 700 2.3rem/1 var(--serif); color: var(--surface); background: var(--ink);
+  clip-path: polygon(16% 0, 84% 0, 100% 16%, 100% 84%, 84% 100%, 16% 100%, 0 84%, 0 16%); }
+.mark span { font-size: .78rem; color: var(--ink-2); }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 22px; }
+.tiles div { background: var(--surface); padding: 12px 14px; }
+.tiles b { display: block; font-size: 1.7rem; line-height: 1.15; font-weight: 650; }
+.tiles span { color: var(--ink-2); font-size: .85rem; }
+section { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 16px 14px; margin-bottom: 18px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: .85rem; color: var(--ink-2); margin: 8px 0 10px; }
+.legend i { display: inline-block; width: 14px; height: 8px; border-radius: 2px; margin-right: 6px; }
+svg { display: block; width: 100%; overflow: visible; }
+svg text { fill: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.axis { display: flex; justify-content: space-between; position: relative; height: 20px; font-size: .78rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.axis span:first-child { transform: none; } .axis span:last-child { transform: translateX(-100%); }
+.hole { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 0; padding: 7px 0 8px; cursor: pointer; border-top: 1px solid var(--line); }
+.hole:first-child { border-top: 0; }
+.hole:focus-visible { outline: 2px solid var(--score); outline-offset: 2px; border-radius: 4px; }
+.top { display: flex; gap: 10px; justify-content: space-between; align-items: baseline; font-size: .9rem; }
+.top b { font-weight: 600; min-width: 0; } .top span { color: var(--ink-2); white-space: nowrap; font-size: .85rem; }
+.where { font: .78rem/1.4 var(--mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.track { position: relative; height: 10px; margin-top: 5px; background: var(--track); border-radius: 3px; }
+.track i { position: absolute; top: 0; bottom: 0; min-width: 4px; border-radius: 3px; }
+.track i.open { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.track i.before { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.hole:hover .track i { filter: brightness(1.12); }
+.more { font-size: .88rem; padding: 8px 0 4px; }
+.more code { display: block; font: .8rem/1.5 var(--mono); background: var(--track); border-radius: 6px; padding: 7px 9px; margin: 6px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.more dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; } .more dt { color: var(--ink-2); } .more dd { margin: 0; overflow-wrap: anywhere; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; }
+.row button, .all { font: inherit; font-size: .88rem; color: var(--ink); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; min-height: 36px; cursor: pointer; }
+.row button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.all { margin-top: 10px; }
+#tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--surface); border-radius: 8px; padding: 7px 10px; font-size: .84rem; line-height: 1.35; max-width: 260px; z-index: 5; }
+#tip b { display: block; font-size: .98rem; }
+details { font-size: .88rem; } summary { cursor: pointer; color: var(--ink-2); padding: 4px 0; }
+.scroll { overflow-x: auto; } table { border-collapse: collapse; width: 100%; margin-top: 8px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 12px 6px 0; border-top: 1px solid var(--line); vertical-align: top; } th { color: var(--ink-2); font-weight: 500; }
+footer { color: var(--ink-2); font-size: .85rem; }
+[hidden] { display: none !important; }
+@media (max-width: 620px) { .tiles { grid-template-columns: repeat(2, 1fr); } main { padding-top: 20px; } section { padding: 14px 12px; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1 id="title"></h1><p class="sub" id="span"></p></div>
+    <div class="mark"><b id="grade"></b><span id="score"></span></div>
+  </header>
+  <div class="tiles" id="tiles"></div>
+  <section aria-labelledby="h-score">
+    <h2 id="h-score">Score after each commit</h2>
+    <p class="sub">What the whole project scored, counting every hole that was open.</p>
+    <div id="plot"></div>
+    <div class="axis" id="axis1"></div>
+  </section>
+  <section aria-labelledby="h-holes">
+    <h2 id="h-holes">Every hole, from the commit that let it in</h2>
+    <p class="sub">A bar that reaches the right edge is still open. Tap one to see the code.</p>
+    <div class="row" id="filter" role="group" aria-label="Which holes to show"></div>
+    <div class="legend" id="legend"></div>
+    <div id="holes"></div>
+    <div class="axis" id="axis2" style="margin-top:8px"></div>
+    <button class="all" id="all" hidden></button>
+  </section>
+  <section>
+    <details><summary>The same as a table</summary><div class="scroll"><table id="table"></table></div></details>
+  </section>
+  <footer id="foot"></footer>
+</main>
+<div id="tip" hidden></div>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent), $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const day = (t) => new Date(t * 1000).toLocaleDateString("en-IE", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const long = (d) => d < 1 ? "< 1 day" : d < 60 ? Math.round(d) + (Math.round(d) === 1 ? " day" : " days") : d < 730 ? Math.round(d / 30.4) + " months" : (d / 365.25).toFixed(1) + " years";
+const P = D.points, H = D.holes, t0 = P[0].t, t1 = Math.max(D.now, P[P.length - 1].t), x = (t) => t1 === t0 ? 0 : 100 * (t - t0) / (t1 - t0);
+const last = P[P.length - 1], open = H.filter((h) => !h.out), shut = H.filter((h) => h.out && !h.before), names = ["critical", "high", "medium", "low"];
+const days = (h) => ((h.out ? h.out.t : t1) - h.in.t) / 86400;
+
+$("title").textContent = "What got into " + D.name + ", and how long it stayed";
+document.title = D.name + ": security history";
+$("span").textContent = P.length.toLocaleString("en") + (P.length === 1 ? " commit, " : " commits, ") + day(t0) + " to " + day(last.t) + (D.more ? ". There are older ones that were not looked at." : ".");
+$("grade").textContent = last.grade; $("score").textContent = last.grade === "-" ? "" : last.score + "/100 now";
+const mid = (v) => { v = [...v].sort((a, b) => a - b); return v.length ? (v[v.length >> 1] + v[(v.length - 1) >> 1]) / 2 : null; };
+const m = mid(shut.map(days)), came = H.filter((h) => !h.before).length;
+for (const [n, what] of [[open.length, open.length === 1 ? "hole open now" : "holes open now"], [came, "came in with a commit"], [H.length - open.length, "repaired"], [m === null ? "–" : long(m), "was the usual time to repair"]]) {
+  const t = el("div"); t.append(el("b", "", n), el("span", "", what)); $("tiles").append(t);
+}
+
+function ticks(box) {
+  const span = (t1 - t0) / 86400, n = Math.max(2, Math.min(6, Math.floor(box.clientWidth / 110)));
+  box.replaceChildren();
+  for (let i = 0; i <= n - 1; i++) {
+    const t = t0 + (t1 - t0) * i / (n - 1), d = new Date(t * 1000), s = el("span", "", d.toLocaleDateString("en-IE", span > 400 ? { month: "short", year: "numeric", timeZone: "UTC" } : { day: "numeric", month: "short", timeZone: "UTC" }));
+    s.style.left = x(t) + "%"; box.append(s);
+  }
+}
+
+const NS = "http://www.w3.org/2000/svg", svg = (tag, at) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); return e; };
+function plot() {
+  const box = $("plot"), w = box.clientWidth, h = 170, top = 10, y = (s) => top + (h - top - 6) * (1 - s / 100), X = (t) => x(t) * w / 100;
+  const s = svg("svg", { viewBox: `0 0 ${w} ${h}`, height: h, role: "img", "aria-label": `Score from ${P[0].score} to ${last.score} over ${P.length} commits` });
+  for (const [v, g] of [[90, "A"], [75, "B"], [60, "C"], [40, "D"], [0, "F"]]) {
+    s.append(svg("line", { x1: 0, x2: w, y1: y(v), y2: y(v), stroke: "var(--line)", "stroke-width": 1 }));
+    const t = svg("text", { x: 2, y: y(v) - 4 }); t.textContent = g + (v ? " from " + v : ""); s.append(t);
+  }
+  let d = "";
+  P.forEach((p, i) => { d += (i ? `H${X(p.t).toFixed(1)}V` : `M${X(p.t).toFixed(1)} `) + y(p.score).toFixed(1); });
+  s.append(svg("path", { d: d + `H${w}`, fill: "none", stroke: "var(--score)", "stroke-width": 2, "stroke-linejoin": "round" }));
+  s.append(svg("circle", { cx: w - 4, cy: y(last.score), r: 4, fill: "var(--score)", stroke: "var(--surface)", "stroke-width": 2 }));
+  const hair = svg("line", { y1: top, y2: h, stroke: "var(--ink-2)", "stroke-width": 1, visibility: "hidden" }), dot = svg("circle", { r: 4, fill: "var(--score)", stroke: "var(--surface)", "stroke-width": 2, visibility: "hidden" });
+  s.append(hair, dot);
+  const over = svg("rect", { width: w, height: h, fill: "transparent" }); s.append(over);
+  let at = P.length - 1;
+  const show = (i, cx, cy) => {
+    at = Math.max(0, Math.min(P.length - 1, i)); const p = P[at], px = X(p.t);
+    for (const e of [hair, dot]) e.setAttribute("visibility", "visible");
+    hair.setAttribute("x1", px); hair.setAttribute("x2", px); dot.setAttribute("cx", px); dot.setAttribute("cy", y(p.score));
+    const r = s.getBoundingClientRect();
+    tip([p.score + "/100, grade " + p.grade, day(p.t) + ": " + p.s, (p.open === 1 ? "1 hole" : p.open + " holes") + " open" + (p.new ? ", " + p.new + " new" : "") + (p.fixed ? ", " + p.fixed + " repaired" : "")], cx ?? r.left + px, cy ?? r.top + y(p.score));
+  };
+  const near = (e) => { const r = s.getBoundingClientRect(), t = t0 + (e.clientX - r.left) / r.width * (t1 - t0); let b = 0; P.forEach((p, i) => { if (p.t <= t) b = i; }); show(b, e.clientX, e.clientY); };
+  over.addEventListener("pointermove", near); over.addEventListener("pointerdown", near);
+  const off = () => { $("tip").hidden = true; hair.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); };
+  over.addEventListener("pointerleave", off);
+  s.setAttribute("tabindex", "0"); s.addEventListener("keydown", (e) => { if (e.key === "ArrowLeft") show(at - 1); else if (e.key === "ArrowRight") show(at + 1); else if (e.key === "Escape") off(); else return; e.preventDefault(); }); s.addEventListener("blur", off);
+  box.replaceChildren(s);
+}
+function tip(lines, cx, cy) {
+  const t = $("tip"); t.replaceChildren(el("b", "", lines[0]), ...lines.slice(1).map((l) => el("div", "", l))); t.hidden = false;
+  const r = t.getBoundingClientRect(); t.style.left = Math.max(8, Math.min(innerWidth - r.width - 8, cx - r.width / 2)) + "px"; t.style.top = (cy - r.height - 14 < 4 ? cy + 18 : cy - r.height - 14) + "px";
+}
+
+let which = open.length ? "open" : "all", shown = 25;
+const sets = { open, all: H, repaired: H.filter((h) => h.out) };
+for (const [k, label] of [["open", "Still open"], ["repaired", "Repaired"], ["all", "All"]]) {
+  if (!sets[k].length) continue;
+  const b = el("button", "", label + " " + sets[k].length); b.type = "button"; b.dataset.k = k;
+  b.onclick = () => { which = k; shown = 25; draw(); }; $("filter").append(b);
+}
+for (const n of names) if (H.some((h) => h.sev === n)) { const s = el("span"), i = el("i"); i.style.background = `var(--${n})`; s.append(i, n[0].toUpperCase() + n.slice(1)); $("legend").append(s); }
+function draw() {
+  for (const b of $("filter").children) b.setAttribute("aria-pressed", b.dataset.k === which);
+  const list = [...sets[which]].sort((a, b) => names.indexOf(a.sev) - names.indexOf(b.sev) || a.in.t - b.in.t), box = $("holes"); box.replaceChildren();
+  if (!list.length) box.append(el("p", "sub", "None."));
+  for (const h of list.slice(0, shown)) {
+    const b = el("button", "hole"); b.type = "button"; b.setAttribute("aria-expanded", "false");
+    const top = el("div", "top"); top.append(el("b", "", h.title), el("span", "", (h.before ? "over " : "") + long(days(h)) + (h.out ? "" : ", open")));
+    const tr = el("div", "track"), i = el("i", (h.out ? "" : "open ") + (h.before ? "before" : "")); i.style.left = x(h.in.t) + "%"; i.style.width = Math.max(0, x(h.out ? h.out.t : t1) - x(h.in.t)) + "%"; i.style.background = `var(--${h.sev})`; tr.append(i);
+    b.append(top, el("div", "where", h.path + ":" + h.line + "  " + h.sev), tr);
+    const more = el("div", "more"); more.hidden = true;
+    if (h.code) more.append(el("code", "", h.code));
+    more.append(el("p", "", h.msg));
+    const dl = el("dl"), add = (k, v) => dl.append(el("dt", "", k), el("dd", "", v));
+    add(h.before ? "There since" : "Came in", h.before ? "before " + day(h.in.t) : day(h.in.t) + ", " + h.in.c.slice(0, 7) + " " + h.in.s);
+    if (h.out) add("Went out", day(h.out.t) + ", " + h.out.c.slice(0, 7) + " " + h.out.s); else add("To repair it", h.fix);
+    more.append(dl);
+    b.onclick = () => { more.hidden = !more.hidden; b.setAttribute("aria-expanded", String(!more.hidden)); };
+    box.append(b, more);
+  }
+  const a = $("all"); a.hidden = list.length <= shown; a.textContent = "Show all " + list.length; a.onclick = () => { shown = 1e9; draw(); };
+}
+const T = $("table"), hr = el("tr"); for (const c of ["Hole", "Severity", "Where", "In", "Out", "Open for"]) hr.append(el("th", "", c)); T.append(hr);
+for (const h of H) { const r = el("tr"); for (const c of [h.title, h.sev, h.path + ":" + h.line, h.before ? "before " + day(h.in.t) : day(h.in.t), h.out ? day(h.out.t) : "–", long(days(h))]) r.append(el("td", "", c)); T.append(r); }
+$("foot").textContent = "Made by Assay " + D.version + " on " + day(D.now) + ". Every commit was graded with today's rules, so a hole can be older than the rule that finds it. Test code is left out.";
+draw();
+const lay = () => { plot(); ticks($("axis1")); ticks($("axis2")); }; lay(); let w0 = innerWidth; addEventListener("resize", () => { if (innerWidth !== w0) { w0 = innerWidth; lay(); } });
+</script>
+</body>
+</html>

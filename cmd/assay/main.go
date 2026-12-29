@@ -33,6 +33,9 @@ Usage:
         grade every file as it is on disk
   assay fix [FOLDER] [--write] [--push] [--rule ID] [--test COMMAND]
         repair what can be repaired; without --write it only shows how
+  assay history [--max N] [--format terminal|html|json] [--out FILE]
+        grade the last commits one by one: when each problem came in, and
+        how long it stayed
   assay baseline [FOLDER]
         write .assay-baseline.json with the problems found now
   assay push --remote NAME
@@ -115,6 +118,8 @@ func run(args []string, env func(string) string, stdin io.Reader, stdout, stderr
 		return cmdScan(rest, env, stdout, stderr, dir)
 	case "fix":
 		return cmdFix(rest, env, stdout, stderr, dir)
+	case "history":
+		return cmdHistory(rest, env, stdout, stderr, dir)
 	case "baseline":
 		return cmdBaseline(rest, stdout, stderr, dir)
 	case "push":

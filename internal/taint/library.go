@@ -234,7 +234,7 @@ func (w *walker) library() {
 			}
 			r.msg = msg
 			steps := append([]finding.Step{{Line: f.line, Note: "a caller passes in " + name}}, s.steps...)
-			w.report(r, tok{line: s.line, col: s.col}, append(steps, finding.Step{Line: s.line, Note: "reaches " + s.what}))
+			w.report(r, tok{line: s.line, col: s.col}, append(steps, reaches(s.what, s.line)))
 		}
 	}
 }

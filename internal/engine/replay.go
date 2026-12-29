@@ -2,6 +2,7 @@ package engine
 
 import (
 	"math"
+	"runtime"
 	"sort"
 	"time"
 
@@ -45,12 +46,12 @@ type Timeline struct {
 	Failed int  // commits that could not be read
 }
 
-// Replay grades the last max commits one by one and follows every problem from
+// Replay grades the last most commits one by one and follows every problem from
 // the commit that brought it in to the one that took it out. step is called
 // after each commit.
-func Replay(repo gitx.Repo, head string, max int, step func(done, all int)) (Timeline, error) {
+func Replay(repo gitx.Repo, head string, most int, step func(done, all int)) (Timeline, error) {
 	var t Timeline
-	line, more, err := repo.Line(head, max)
+	line, more, err := repo.Line(head, most)
 	if err != nil {
 		return t, err
 	}
@@ -71,13 +72,50 @@ func Replay(repo gitx.Repo, head string, max int, step func(done, all int)) (Tim
 		open = append(open[:at:at], open[at+1:]...)
 		return h, true
 	}
+	// Each commit can be graded on its own; only the bookkeeping has to go in order.
+	type graded struct {
+		r   finding.Result
+		err error
+	}
+	results := make([]chan graded, len(line))
+	for i := range results {
+		results[i] = make(chan graded, 1)
+	}
+	next := make(chan int, len(line))
+	for i := range line {
+		next <- i
+	}
+	close(next)
+	for range max(1, runtime.GOMAXPROCS(0)) {
+		go func() {
+			var from *readers
+			defer func() {
+				if from != nil {
+					from.Close()
+				}
+			}()
+			for i := range next {
+				if from != nil && from.stopped() {
+					from.Close()
+					from = nil
+				}
+				if from == nil {
+					from, _ = openReaders(repo) // without them, the push opens its own
+				}
+				base := line[i].Parent
+				if i == 0 { // everything that is there to begin with
+					base = gitx.EmptyTree
+				}
+				r, err := GradePush(repo, Push{Base: base, Head: line[i].Commit, Exact: true, Ends: true, Remote: "-", Now: line[i].Time, open: from})
+				results[i] <- graded{r, err}
+			}
+		}()
+	}
 	for i, m := range line {
-		base, first := m.Parent, false
-		if i == 0 { // everything that is there to begin with
-			base, first = gitx.EmptyTree, m.Parent != ""
-		}
-		r, err := GradePush(repo, Push{Base: base, Head: m.Commit, Exact: true, Remote: "-", Now: m.Time})
-		if err != nil {
+		first := i == 0 && m.Parent != ""
+		g := <-results[i]
+		r := g.r
+		if g.err != nil {
 			t.Failed++
 			continue
 		}

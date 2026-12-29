@@ -135,7 +135,7 @@ func (p *Project) load(where, lang string, hops int) *module {
 	}
 	for _, x := range paths {
 		f, ok := p.Read(x)
-		if !ok || f.Lang != lang && !(lang == "js" && f.Lang == "sfc") {
+		if !ok || f.Lang != lang && !(lang == "js" && f.Lang == "sfc") || f.IsBundle() {
 			continue
 		}
 		_, fns, _ := scanFile(f, p, hops)

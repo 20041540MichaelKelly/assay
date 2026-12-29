@@ -222,7 +222,7 @@ func (w *walker) slowHit(v val, why string, hard int, at tok, what string) {
 			r.sev = finding.Medium
 		}
 		r.msg = "Text a user controls is put through a pattern that gets slower and slower with length, so one request can keep the server busy. " + why
-		w.report(r, at, append(o.steps[:len(o.steps):len(o.steps)], finding.Step{Line: at.line, Note: "reaches " + what}))
+		w.report(r, at, append(o.steps[:len(o.steps):len(o.steps)], reaches(what, at.line)))
 	}
 }
 

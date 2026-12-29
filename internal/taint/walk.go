@@ -1,12 +1,12 @@
-// Package taint follows text a user controls from where it enters a file to
-// where it does damage. It reads one file at a time and follows values through
-// variables, string building, and functions in the same file. It does not
-// follow a value into another file.
+// Package taint follows text a user controls from where it enters to where it
+// does damage: through variables, string building and functions, and into other
+// files where the import can be worked out.
 package taint
 
 import (
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/20041540MichaelKelly/assay/internal/finding"
@@ -1488,9 +1488,22 @@ func (w *walker) hit(v val, k kind, at tok, what string, sc *scope) {
 			r.title, r.sev = "Page loads data from an address a user picks", finding.Low
 			r.msg = "This runs in the browser, so it cannot reach your servers. But a link can make the page load and trust data from someone else's site."
 		}
-		w.report(r, at, append(o.steps[:len(o.steps):len(o.steps)], finding.Step{Line: at.line, Note: "reaches " + what}))
+		w.report(r, at, append(o.steps[:len(o.steps):len(o.steps)], reaches(what, at.line)))
 	}
 }
+
+// reaches is the last step of a trace. When the damage is in another file, what
+// ends in its place, as written by call, and the step points there.
+func reaches(what string, line int) finding.Step {
+	if m := rePlace.FindStringSubmatch(what); m != nil {
+		if n, err := strconv.Atoi(m[3]); err == nil {
+			return finding.Step{Path: m[2], Line: n, Note: "reaches " + m[1]}
+		}
+	}
+	return finding.Step{Line: line, Note: "reaches " + what}
+}
+
+var rePlace = regexp.MustCompile(`^(.+\(\)) in (.+):(\d+)$`)
 
 func (w *walker) paramHit(o origin, k kind, at tok, what string) {
 	f := w.fns[o.fn]

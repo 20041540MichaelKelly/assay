@@ -1,2 +1,6 @@
 /assay
 /dist/
+*.test
+*.prof
+*.wasm
+/dist/

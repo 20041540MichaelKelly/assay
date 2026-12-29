@@ -318,11 +318,14 @@ func overlap(a, b map[string]bool) bool {
 //
 // Counting would not do: a push could make up for a removed check with one
 // that protects something else.
-func removed(files []changed, before *taint.Project, read func(string) (finding.File, bool)) []finding.Finding {
+func removed(files []changed, before, after *taint.Project, read func(string) (finding.File, bool)) []finding.Finding {
 	var out []finding.Finding
 	was, is := make([]*view, len(files)), make([]*view, len(files))
 	own := houseChecks(files, before)
 	for i, c := range files {
+		if len(c.old.Content) == 0 && c.new.IsBundle() || c.old.IsBundle() {
+			c.old, c.new = finding.File{}, finding.File{}
+		}
 		was[i], is[i] = newView(code(c.old)), newView(code(c.new))
 		was[i].own, is[i].own = own, own
 	}
@@ -396,6 +399,43 @@ func removed(files []changed, before *taint.Project, read func(string) (finding.
 			}
 			out = append(out, f)
 		}
+	}
+	return append(out, opened(files, before, after, out)...)
+}
+
+// opened finds the routes that turned people away before the push and let
+// anyone in now, whatever the check was called. known holds what is reported already.
+func opened(files []changed, before, after *taint.Project, known []finding.Finding) (out []finding.Finding) {
+	if before == nil || after == nil {
+		return nil
+	}
+	told := map[string]bool{}
+	for _, f := range known {
+		told[f.RuleID+f.Path] = true
+	}
+	p := protections[0]
+	for _, c := range files {
+		if len(c.old.Content) == 0 || len(c.new.Content) == 0 || told[p.id+c.new.Path] || c.new.IsBundle() || c.old.IsBundle() {
+			continue
+		}
+		lost := taint.Opened(before, c.old, after, c.new)
+		if len(lost) == 0 {
+			continue
+		}
+		l, was := lost[0], c.old.Lines()
+		f := finding.Finding{RuleID: p.id, Title: p.title, Fix: p.fix, Severity: p.sev, CWE: p.cwe, OWASP: p.owasp, Path: c.new.Path, Line: max(l.Line, 1), Column: 1}
+		f.Message = "Before this push, " + l.What + " turned away people who may not use it. Now nothing in it does, so anyone may be able to call it."
+		if l.By != "" {
+			f.Message = "Before this push, " + l.What + " called " + l.By + "(), which turns people away. Now it does not, so anyone may be able to call it."
+		}
+		if n := len(lost); n > 1 {
+			f.Message += " The same goes for " + count(n-1, "other route") + " in this file."
+		}
+		if l.Was > 0 && l.Was <= len(was) {
+			f.Snippet = "removed: " + clip(even(was[l.Was-1]), 180)
+		}
+		f.Raw = f.Snippet
+		out = append(out, f)
 	}
 	return out
 }

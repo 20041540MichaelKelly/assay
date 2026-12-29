@@ -33,6 +33,9 @@ func Repairs(w io.Writer, r engine.Repairs, written, color bool) error {
 		f := x.Finding
 		fmt.Fprintf(&b, "\n%s  %s  %s\n", paint(sevColor(f.Severity), f.Severity.String()), term(f.RuleID), paint("1", term(f.Title)))
 		fmt.Fprintf(&b, "  at %s:%d\n", term(f.Path), f.Line)
+		if x.File != f.Path {
+			fmt.Fprintf(&b, "  in %s\n", term(x.File))
+		}
 		for _, l := range strings.Split(strings.TrimSuffix(x.Diff, "\n"), "\n") {
 			if strings.HasPrefix(l, "--- ") || strings.HasPrefix(l, "+++ ") || strings.HasPrefix(l, "@@ ") || l == "" {
 				continue

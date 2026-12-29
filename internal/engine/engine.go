@@ -85,7 +85,7 @@ func scan(f finding.File, p *taint.Project) scanned {
 		scan func(finding.File) []finding.Finding
 	}
 	steps := []step{{f, findSecrets}, {js, rules.New().Scan}, {js, redos.Scan}, {f, p.OpenRoutes}}
-	bundle := isBundle(f)
+	bundle := f.IsBundle()
 	if bundle {
 		steps = steps[:1]
 		out.note = "compiled bundle; checked for secrets only"
@@ -151,38 +151,11 @@ func onePattern(fs []finding.Finding) []finding.Finding {
 	return out
 }
 
-var (
-	reBuilt = regexp.MustCompile(`(?:^|/)(?:_app/immutable|\.next/static|\.svelte-kit/output|dist/assets|build/static/js)/`)
-	reOut   = regexp.MustCompile(`(?:^|/)(?:build|dist|out|vendor|public|static|assets)/|\.min\.[cm]?js$|[.-][0-9a-fA-F]{8,}\.[cm]?js$`)
-)
-
-// isBundle says whether a file is the output of a bundler. Its names are gone
-// and its lines run on for pages, so the rules see patterns that are not there.
-// It is listed as not fully checked, and that keeps the grade at B.
-func isBundle(f finding.File) bool {
-	if f.Lang != "js" {
-		return false
-	}
-	if reBuilt.MatchString(f.Path) {
-		return true
-	}
-	if !reOut.MatchString(f.Path) || len(f.Content) < 1000 {
-		return false
-	}
-	long := 0
-	for _, l := range f.Lines() {
-		if len(l) > 500 {
-			long += len(l)
-		}
-	}
-	return long > len(f.Content)/2
-}
-
 // findSecrets leaves out guesses from a variable's name in a bundle, where
 // names mean nothing. Keys with a known form are still found.
 func findSecrets(f finding.File) []finding.Finding {
 	fs := secrets.New().Scan(f)
-	if !isBundle(f) {
+	if !f.IsBundle() {
 		return fs
 	}
 	out := fs[:0]
@@ -264,9 +237,33 @@ type Push struct {
 	Main   string // the main branch's name; "" to work it out
 	ToMain bool   // the push goes to the main branch itself
 	Exact  bool   // compare with Base and nothing else, even if the commits are on main already
+	Ends   bool   // look only at the first and the last state, not for secrets that were added and deleted in between
 	Pass   string // a pass mark from the command line; it can only raise the bar
 	Now    time.Time
+
+	open *readers // left open for the next push, when many are graded in a row
 }
+
+// readers fetch the contents of files. There are two, because many files are
+// followed at once while the changed ones are read in order.
+type readers struct{ changed, others *gitx.Blobs }
+
+func openReaders(repo gitx.Repo) (*readers, error) {
+	a, err := repo.OpenBlobs()
+	if err != nil {
+		return nil, err
+	}
+	b, err := repo.OpenBlobs()
+	if err != nil {
+		a.Close()
+		return nil, err
+	}
+	return &readers{a, b}, nil
+}
+
+func (r *readers) Close() { r.changed.Close(); r.others.Close() }
+
+func (r *readers) stopped() bool { return r.changed.Stopped() || r.others.Stopped() }
 
 // GradePush grades what a push adds to the remote.
 func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
@@ -328,11 +325,14 @@ func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
 	if err != nil {
 		return res, err
 	}
-	blobs, err := repo.OpenBlobs()
-	if err != nil {
-		return res, err
+	from := p.open
+	if from == nil {
+		if from, err = openReaders(repo); err != nil {
+			return res, err
+		}
+		defer from.Close()
 	}
-	defer blobs.Close()
+	blobs, more := from.changed, from.others
 
 	var files []changed
 	binaries, excluded := 0, 0
@@ -373,11 +373,6 @@ func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
 		in = append(in, f.old, f.new)
 	}
 	var lock sync.Mutex
-	more, err := repo.OpenBlobs() // its own reader, since many files are followed at once
-	if err != nil {
-		return res, err
-	}
-	defer more.Close()
 	was, err := commitTree(repo, more, &lock, base)
 	if err != nil {
 		return res, err
@@ -494,7 +489,7 @@ func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
 			}
 		}
 	}
-	found = append(found, removed(files, before, is.file)...)
+	found = append(found, removed(files, before, after, is.file)...)
 
 	// Unchanged files that call changed code: a push can make them dangerous.
 	users, cut := callers(repo, head, before, after, is, files)
@@ -541,14 +536,16 @@ func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
 	fixed, edited := really(res.Fixed, found)
 	res.Fixed, res.Edited = fixed, append(res.Edited, edited...)
 
-	hist, n, missed, err := history(repo, blobs, head, base, old, main, p.ToMain || p.Exact, cfg, all, files)
-	if err != nil {
-		return res, err
-	}
-	found = append(found, hist...)
-	res.Notes = append(res.Notes, n...)
-	if missed && gradedN > 0 {
-		unchecked++
+	if !p.Ends {
+		hist, n, missed, err := history(repo, blobs, head, base, old, main, p.ToMain || p.Exact, cfg, all, files)
+		if err != nil {
+			return res, err
+		}
+		found = append(found, hist...)
+		res.Notes = append(res.Notes, n...)
+		if missed && gradedN > 0 {
+			unchecked++
+		}
 	}
 
 	var comments []suppress.Comment
