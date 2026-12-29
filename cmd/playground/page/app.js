@@ -79,6 +79,7 @@ async function grade() {
   busy = true;
   while (stale) {
     stale = false;
+    if (empty()) { S.result = NOTHING; show(); break; }
     const [r, ms] = await engine.ask("grade", { before: S.before, after: S.after });
     if (stale || !r) continue;
     S.result = r;
@@ -100,6 +101,9 @@ async function look(mine) {
     cards();
   }
 }
+
+const NOTHING = { grade: "-", score: 0, why: "There is nothing here yet.", findings: [], skipped: [], notes: [], lines: 0 };
+const empty = () => S.at < 0 && !Object.values(S.after).some((t) => t.trim());
 
 // whole is all the code there is now, to tell whether a repair is still for it.
 const whole = () => JSON.stringify(S.after);
@@ -136,7 +140,7 @@ const WORDS = {
   js: "import export from as const let var function async await return if else for in of new typeof instanceof class extends try catch finally throw default type interface null true false undefined while switch case break continue",
   py: "import from as def class return if elif else for in not and or is with try except finally raise lambda yield async await None True False pass while break continue global",
   go: "package import func return if else for range var const type struct interface map chan go defer select switch case default nil true false break continue",
-  yml: "true false null on",
+  yml: "true false null",
 };
 for (const k in WORDS) WORDS[k] = new Set(WORDS[k].split(" "));
 
@@ -152,6 +156,7 @@ function paint(path, src) {
     if ((t = hash ? at(/#[^\n]*/y) : at(/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/y))) cls = "c";
     else if ((t = at(/("""|\'\'\')[\s\S]*?(?:\1|$)|`(?:\\[\s\S]|[^`\\])*(?:`|$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?/y))) cls = "s";
     else if (lang === "js" && /^$|[=(,:;!&|?{}[\n]/.test(last) && (t = at(/\/(?![*\/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^\/\\\n[])+\/[a-z]*/y))) cls = "s";
+    else if (lang === "yml" && (t = at(/[\w./-]+(?=:(?:\s|$))/y))) cls = "k";
     else if ((t = at(/[A-Za-z_$][\w$]*/y))) cls = words.has(t) ? "k" : "";
     else if ((t = at(/\d[\w.]*/y))) cls = "n";
     else t = at(/[ \t]+/y) || src[i];
@@ -185,7 +190,7 @@ function files() {
   box.replaceChildren(svg("svg", { class: "thread", "aria-hidden": "true" }));
   for (const path of S.order) {
     if (!(path in now)) continue;
-    const same = !own && S.before[path] === S.after[path], f = el("div", "file"), head = el("header");
+    const same = !own && S.before[path] === S.after[path], f = el("div", same && !S.open.has(path) ? "file shut" : "file"), head = el("header");
     f.dataset.path = path;
     if (own) {
       const name = el("input");
@@ -246,7 +251,7 @@ function spots(f) {
     }
     if (call && a === trim && (m = /[\w$.]+(?=\()/.exec(line.slice(trim)))) { a = trim + m.index; b = a + m[0].length; }
     if ((m = /the pattern/.test(s.note) && /\/(?![*\/ ]).+\/[a-z]*/.exec(line))) { a = m.index; b = a + m[0].length; }
-    if (!s.note && f.column > 1) { const w = /^[\w$.]+/.exec(line.slice(f.column - 1)); if (w) { a = f.column - 1; b = a + w[0].length; } }
+    if (!s.note && f.column > 1) { const w = /^(?:\$\{\{.*?\}\}|[\w$.]+)/.exec(line.slice(f.column - 1)); if (w) { a = f.column - 1; b = a + w[0].length; } }
     out.push({ path, line: s.line, note: s.note, a, b, text: line });
   }
   return out;
@@ -299,10 +304,12 @@ function thread(moving) {
 // code and not over them, the way a track runs over a circuit board.
 function way(a, b, rows) {
   const mid = (r) => r.x + Math.min(r.w / 2, 40);
-  if (Math.abs(a.y - b.y) < 2) { // on one line: straight across what is between them
+  if (Math.abs(a.y - b.y) < 2) { // on one line: straight across, or underneath when there is something in between
     const left = b.x < a.x, x = left ? a.x : a.x + a.w, to = left ? b.x + b.w : b.x, y = a.y + a.h / 2, k = left ? 1 : -1;
     if (Math.abs(x - to) < 9) return ["M0 0", "M0 0"];
-    return [`M${x} ${y}H${to + 4 * k}`, `M${to} ${y}l${7 * k} -5v10z`];
+    if (Math.abs(x - to) < 44) return [`M${x} ${y}H${to + 4 * k}`, `M${to} ${y}l${7 * k} -5v10z`];
+    const xa = mid(a), xb = mid(b), low = a.y + a.h;
+    return [`M${xa} ${low}v0q0 4 ${-4 * k} 4H${xb + 4 * k}q${-4 * k} 0 ${-4 * k} -4`, `M${xb} ${low - 2}l-5 7h10z`];
   }
   const down = b.y > a.y, k = down ? 1 : -1, xa = mid(a), xb = mid(b);
   const from = down ? a.y + a.h + 1.5 : a.y - 1.5, to = down ? b.y - 1.5 : b.y + b.h + 1.5; // the gaps next to the two
@@ -359,7 +366,8 @@ function pick(id) {
 }
 
 function body(f) {
-  const b = el("div", "body", el("p", "", ...code(f.message)));
+  const b = el("div", "body", el("p", "", ...code(f.message))), gone = /^removed: (.+)$/.exec(f.snippet);
+  if (gone) b.append(el("div", "diff", el("div", "minus", "- " + gone[1])));
   if (f.trace?.length) {
     b.append(el("ol", "steps", ...f.trace.map((s, i) => {
       const m = /^(user input enters here: |stored in |passed to |reaches the pattern |reaches |a caller passes in )(.+)$/.exec(s.note);
@@ -460,7 +468,7 @@ function show() {
   for (const f of $("stack").querySelectorAll(".file")) if (f.querySelector("pre")) draw(f);
   thread(false);
   cards();
-  if (S.live) $("state").textContent = `${S.result.lines} new ${S.result.lines === 1 ? "line" : "lines"}, ${rules} checks, ${S.ms < 10 ? S.ms.toFixed(1) : Math.round(S.ms)} ms on this device`;
+  if (S.live) $("state").textContent = S.result === NOTHING ? "Ready" : `${S.result.lines} new ${S.result.lines === 1 ? "line" : "lines"}, ${rules} checks, ${S.ms < 10 ? S.ms.toFixed(1) : Math.round(S.ms)} ms on this device`;
 }
 
 function views() {
@@ -490,7 +498,7 @@ function choose(i, top) {
     S.order = ["app.js"];
     S.repairs = {};
     S.pick = "";
-    S.result = { grade: "-", score: 0, why: "There is nothing here yet.", findings: [], skipped: [], notes: [], lines: 0 };
+    S.result = NOTHING;
   }
   for (const b of $("pushes").children) {
     const on = Number(b.dataset.at) === i;
