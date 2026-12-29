@@ -29,6 +29,7 @@ type Project struct {
 	houseLock sync.Mutex // for what follows; see enter
 	house     *house
 	outlines  map[string]*walker
+	outlined  int // tokens in them
 	routed    map[string][]string
 }
 

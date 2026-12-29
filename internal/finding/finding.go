@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -208,6 +209,11 @@ func IsDoc(p string) bool {
 	}
 	return false
 }
+
+var reOthers = regexp.MustCompile(`(?:^|/)(?:node_modules|bower_components|jspm_packages|vendor|third_party|site-packages)/`)
+
+// IsOthers says whether a path is in a copy of other people's code.
+func IsOthers(p string) bool { return reOthers.MatchString(p) }
 
 // Lines splits content into lines without their endings.
 func (f File) Lines() []string {

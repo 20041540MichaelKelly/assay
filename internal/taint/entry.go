@@ -397,12 +397,19 @@ func (p *Project) outline(file string) *walker {
 	if f, found := p.Read(file); found && len(f.Content) < maxBytes {
 		w = p.open(f)
 	}
-	if p.outlines == nil {
-		p.outlines = map[string]*walker{}
+	if p.outlines == nil || p.outlined > maxOutlined { // they can be read again
+		p.outlines, p.outlined = map[string]*walker{}, 0
 	}
 	p.outlines[file] = w
+	if w != nil {
+		p.outlined += len(w.ts)
+	}
 	return w
 }
+
+// maxOutlined is how many tokens are kept for a second look. A push can bring in
+// a whole node_modules, and that must fit in the memory of a small machine.
+const maxOutlined = 2_000_000
 
 func (p *Project) open(f finding.File) *walker {
 	lang := f.Lang

@@ -1,5 +1,5 @@
 // Package secrets finds hard-coded credentials in any file: provider tokens
-// with a known shape (rules S001 to S010) and generic password or secret
+// with a known shape (rules S001 to S011) and generic password or secret
 // assignments (rule S100).
 package secrets
 
@@ -47,6 +47,7 @@ var ruleTable = map[string]ruleInfo{
 	"S008": {"npm access token", "This looks like an npm access token hard-coded in the file.", finding.Critical, cweSecret, owaspSec},
 	"S009": {"Private key", "A private key is embedded in the file.", finding.Critical, "CWE-321", "A04:2025"},
 	"S010": {"Password in a URL", "A password is written into a connection URL in the file.", finding.High, cweSecret, owaspSec},
+	"S011": {"Token of a known service", "Tokens of GitLab, SendGrid, Supabase and twenty others, told by their shape.", finding.Critical, cweSecret, owaspSec},
 	"S100": {"Hard-coded password or secret", "A password, token or secret is assigned a literal value in the file.", finding.High, cweSecret, owaspSec},
 }
 
@@ -54,11 +55,9 @@ var ruleTable = map[string]ruleInfo{
 type cand struct {
 	rule string
 	s, e int
+	name string // whose token it is
 }
 
-// matcher is one provider pattern. sec is the capture group holding the
-// secret (0 means the whole match). When token is set the match must stand
-// alone; check, if set, applies further rule-specific tests.
 // Rules lists the rules of this package, for the documentation.
 func Rules() []finding.Finding {
 	var out []finding.Finding
@@ -68,8 +67,12 @@ func Rules() []finding.Finding {
 	return out
 }
 
+// matcher is one provider pattern. sec is the capture group holding the
+// secret (0 means the whole match). When token is set the match must stand
+// alone; check, if set, applies further rule-specific tests.
 type matcher struct {
 	rule  string
+	name  string
 	re    *regexp.Regexp
 	sec   int
 	pre   string
@@ -89,7 +92,9 @@ var matchers = []matcher{
 	{rule: "S005", re: regexp.MustCompile(`rk_live_[A-Za-z0-9]{16,}`), token: true},
 	{rule: "S006", re: regexp.MustCompile(`AIza[A-Za-z0-9_-]{35}`), token: true},
 	{rule: "S007", re: regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{20,}`), token: true},
-	{rule: "S007", re: regexp.MustCompile(`sk-proj-[A-Za-z0-9_-]{20,}`), token: true},
+	{rule: "S007", re: regexp.MustCompile(`sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}`), token: true},
+	{rule: "S007", re: regexp.MustCompile(`sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}`), token: true},
+	{rule: "S007", re: regexp.MustCompile(`sk-or-v1-[a-f0-9]{64}|gsk_[A-Za-z0-9]{52}|xai-[A-Za-z0-9]{70,}|pplx-[A-Za-z0-9]{48}|r8_[A-Za-z0-9]{37}`), token: true},
 	{rule: "S008", re: regexp.MustCompile(`npm_[A-Za-z0-9]{36}`), token: true},
 	{rule: "S009", re: regexp.MustCompile(`-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) PRIVATE KEY-----|PRIVATE KEY-----|PGP PRIVATE KEY BLOCK-----)`), check: realKey},
 	{rule: "S010", re: regexp.MustCompile(`(?i)(?:postgresql|postgres|mysql|mongodb\+srv|mongodb|rediss|redis|amqps|amqp|https|http|ftp)://([^\s:/@'"\x60]*):([^\s/@'"\x60]+)@([^\s/'"\x60?#]+)`), sec: 2, pre: "://", check: urlPasswordOK},
@@ -125,11 +130,12 @@ func (scanner) Scan(f finding.File) (out []finding.Finding) {
 	}
 	test := isTestPath(f.Path)
 	lines := f.Lines()
+	at := &around{f: f, lines: lines}
 	for i, line := range lines {
 		if line == "" {
 			continue
 		}
-		for _, x := range scanLine(f.Path, i+1, line, lang, test) {
+		for _, x := range scanLine(f.Path, i+1, line, lang, test, at) {
 			if x.RuleID == "S009" && (reads[lang] || finding.IsDoc(f.Path)) && !strings.Contains(line, "-----END") && !keyFollows(lines[i:min(i+8, len(lines))]) {
 				continue
 			}
@@ -160,7 +166,7 @@ func keyFollows(lines []string) bool {
 }
 
 // scanLine returns the findings for one line, sorted by column.
-func scanLine(path string, lineNo int, line, lang string, test bool) []finding.Finding {
+func scanLine(path string, lineNo int, line, lang string, test bool, at *around) []finding.Finding {
 	lower := asciiLower(line)
 
 	// Provider rules. Every match is kept in raw, including ones that lose
@@ -172,7 +178,7 @@ func scanLine(path string, lineNo int, line, lang string, test bool) []finding.F
 			if isPlaceholder(line[s:e]) {
 				return
 			}
-			prov = append(prov, cand{rule: m.rule, s: s, e: e})
+			prov = append(prov, cand{rule: m.rule, s: s, e: e, name: m.name})
 		})
 	}
 	sort.SliceStable(prov, func(i, j int) bool {
@@ -212,7 +218,13 @@ func scanLine(path string, lineNo int, line, lang string, test bool) []finding.F
 	out := make([]finding.Finding, 0, len(accepted))
 	for _, c := range accepted {
 		ri := ruleTable[c.rule]
-		sev := ri.sev
+		sev, fix := ri.sev, fixText
+		if c.name != "" {
+			ri.title, ri.message = c.name, "This looks like a "+c.name+" hard-coded in the file."
+		}
+		if v := at.judge(c, lineNo); v != nil {
+			ri.title, ri.message, fix, sev = v.title, v.message, v.fix, v.sev
+		}
 		if test && (c.rule == "S100" || c.rule == "S010") {
 			sev = finding.Low
 		} else if test && c.rule == "S009" {
@@ -224,7 +236,7 @@ func scanLine(path string, lineNo int, line, lang string, test bool) []finding.F
 			RuleID:   c.rule,
 			Title:    ri.title,
 			Message:  ri.message,
-			Fix:      fixText,
+			Fix:      fix,
 			Severity: sev,
 			CWE:      ri.cwe,
 			OWASP:    ri.owasp,
@@ -343,7 +355,7 @@ func genericValueOK(v string) bool {
 	if strings.IndexFunc(v, unicode.IsSpace) >= 0 {
 		return false
 	}
-	if isPlaceholder(v) || dottedName.MatchString(v) {
+	if isPlaceholder(v) || dottedName.MatchString(v) || rePlainWord.MatchString(v) || meantToBeSeen(v) {
 		return false
 	}
 	letters := true
@@ -362,12 +374,15 @@ func genericValueOK(v string) bool {
 	return entropy(v) >= 3.0-1e-9
 }
 
+// rePlainWord matches settings that stand where a secret could.
+var rePlainWord = regexp.MustCompile(`^(?i)(?:development|production|authorization|authentication|application|configuration|undefined|documentation|description|unauthorized|authenticated)$`)
+
 var reAddress = regexp.MustCompile(`^(?i)(https?|wss?|file|urn|arn):`)
 
 // nameLike says whether a value is made of words and separators only.
 func nameLike(v string) bool {
 	for i := 0; i < len(v); i++ {
-		if !(isAlnum(v[i]) && v[i] > '9') && strings.IndexByte("-_:.=/", v[i]) < 0 {
+		if !(isAlnum(v[i]) && v[i] > '9') && strings.IndexByte("-_:.=/;,", v[i]) < 0 {
 			return false
 		}
 	}
@@ -586,7 +601,7 @@ func overlapsAny(c cand, list []cand) bool {
 // isTestPath covers test code and documentation, where a password is most
 // often a made-up one.
 func isTestPath(p string) bool {
-	return finding.IsTest(p) || finding.IsDoc(p) || reSample.MatchString(p)
+	return finding.IsTest(p) || finding.IsDoc(p) || finding.IsOthers(p) || reSample.MatchString(p) || reDocs.MatchString(p)
 }
 
 var reSample = regexp.MustCompile(`(?i)\.(example|sample|template|dist)(\.\w+)?$`)
