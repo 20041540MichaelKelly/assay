@@ -55,3 +55,14 @@ func TestReplay(t *testing.T) {
 		t.Error(d)
 	}
 }
+
+// Copies of other people's code are not this project's past.
+func TestReplayLeavesOutCopies(t *testing.T) {
+	bad := "app.get('/a', (req, res) => {\n  db.query('SELECT * FROM a WHERE n = ' + req.query.n);\n});\n"
+	w := newWorld(t, map[string]string{"a.js": "let a;\n"})
+	w.commit("install", map[string]string{"node_modules/x/i.js": bad, "web/vendor/y.js": bad, "vendored.js": bad})
+	tl, err := Replay(gitx.Repo{Dir: w.dir}, "HEAD", 100, nil)
+	if err != nil || len(tl.Holes) != 1 || tl.Holes[0].Finding.Path != "vendored.js" {
+		t.Errorf("%v %+v", err, tl.Holes)
+	}
+}

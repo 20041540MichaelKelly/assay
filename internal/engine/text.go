@@ -131,6 +131,33 @@ func Changed(a, b string) (added map[int]bool, cut []gitx.Removed) {
 	return added, cut
 }
 
+// Follow says which lines of b line n of a became: the same one when it did not
+// change, those that came in for it when it did, or 0, 0 when it is gone.
+func Follow(a, b string, n int) (from, to int) {
+	ops := lineDiff(splitLines(a), splitLines(b))
+	for i, o := range ops {
+		if o.op == '+' || o.a != n-1 {
+			continue
+		}
+		if o.op == ' ' {
+			return o.b + 1, o.b + 1
+		}
+		for i > 0 && ops[i-1].op != ' ' {
+			i--
+		}
+		for ; i < len(ops) && ops[i].op != ' '; i++ {
+			if ops[i].op == '+' {
+				if from == 0 {
+					from = ops[i].b + 1
+				}
+				to = ops[i].b + 1
+			}
+		}
+		return from, to
+	}
+	return 0, 0
+}
+
 func splitLines(s string) []string {
 	if s == "" {
 		return nil

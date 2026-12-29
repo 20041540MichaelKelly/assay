@@ -44,7 +44,7 @@ section { margin-bottom: 34px; }
 .legend i { display: inline-block; width: 13px; height: 13px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
 svg { display: block; }
 #plot svg { width: 100%; overflow: visible; }
-#plot text { fill: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+#plot text { fill: var(--ink); font-size: 12px; font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--page); stroke-width: 4px; stroke-linejoin: round; }
 .strip { display: flex; height: 20px; margin-top: 4px; border-radius: 4px; overflow: hidden; }
 .strip i { flex: none; font: 700 .8rem/20px var(--head); color: #14130f; text-align: center; overflow: hidden; }
 .axis { position: relative; height: 22px; margin-top: 3px; font-size: .8rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
@@ -151,7 +151,6 @@ function plot() {
   const s = svg("svg", { viewBox: `0 0 ${w} ${h}`, height: h, role: "img", "aria-label": `Open holes, from ${P[0].open} after the first commit to ${last.open} after the last of ${P.length}` });
   for (const v of [...new Set([0, Math.round(most / 2), most])]) {
     s.append(svg("line", { x1: 0, x2: w, y1: y(v), y2: y(v), stroke: "var(--line)", "stroke-width": 1 }));
-    if (v) { const t = svg("text", { x: 0, y: y(v) - 5 }); t.textContent = v; s.append(t); }
   }
   const under = P.map(() => 0);
   names.forEach((n, k) => {
@@ -161,6 +160,7 @@ function plot() {
     P.forEach((p, i) => { const a = X(p.t).toFixed(1), b = (i + 1 < P.length ? X(P[i + 1].t) : w).toFixed(1); up += `${i ? "L" : "M"}${a} ${y(under[i]).toFixed(1)}H${b}`; down = `L${b} ${y(from[i]).toFixed(1)}H${a}` + down; });
     s.append(svg("path", { d: up + down + "Z", fill: `var(--${n})`, stroke: "var(--page)", "stroke-width": 1, "stroke-linejoin": "round" }));
   });
+  for (const v of new Set([Math.round(most / 2), most])) { const t = svg("text", { x: 2, y: y(v) - 5 }); t.textContent = v; s.append(t); }
   const hair = svg("line", { y1: top - 8, y2: h, stroke: "var(--ink)", "stroke-width": 1.5, visibility: "hidden" }), over = svg("rect", { width: w, height: h, fill: "transparent" });
   s.append(hair, over);
   let at = P.length - 1;
@@ -214,7 +214,7 @@ function draw() {
 }
 const T = $("table"), hr = el("tr"); for (const c of ["Hole", "Severity", "Where", "In", "Out", "Open for"]) hr.append(el("th", "", c)); T.append(hr);
 for (const h of H) { const r = el("tr"); for (const c of [h.title, h.sev, h.path + ":" + h.line, h.before ? "before " + day(h.in.t) : day(h.in.t), h.out ? day(h.out.t) : "–", long(days(h))]) r.append(el("td", "", c)); T.append(r); }
-$("foot").textContent = "Made by Assay " + D.version + " on " + day(D.now) + ". Every commit was graded with today's rules, so a hole can be older than the rule that finds it. Test code is left out.";
+$("foot").textContent = "Made by Assay " + D.version + " on " + day(D.now) + ". Every commit was graded with today's rules, so a hole can be older than the rule that finds it. Test code and copies of other people's code, such as node_modules, are left out.";
 draw();
 const lay = () => { plot(); document.querySelectorAll(".axis").forEach(ticks); }; lay(); let w0 = innerWidth; addEventListener("resize", () => { if (innerWidth !== w0) { w0 = innerWidth; lay(); } });
 </script>

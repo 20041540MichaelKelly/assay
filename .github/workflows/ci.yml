@@ -34,6 +34,11 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Build the playground
+        run: |
+          GOOS=js GOARCH=wasm go vet ./cmd/playground
+          go run ./cmd/playground -out "$RUNNER_TEMP/site"
+
   assay:
     runs-on: ubuntu-latest
     steps:

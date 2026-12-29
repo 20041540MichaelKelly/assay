@@ -2,6 +2,7 @@ package engine
 
 import (
 	"math"
+	"regexp"
 	"runtime"
 	"sort"
 	"time"
@@ -141,7 +142,7 @@ func Replay(repo gitx.Repo, head string, most int, step func(done, all int)) (Ti
 			}
 		}
 		for _, x := range r.Findings {
-			if finding.IsTest(x.Path) || x.Commit != "" || lostCheck[x.RuleID] {
+			if finding.IsTest(x.Path) || reOthers.MatchString(x.Path) || x.Commit != "" || lostCheck[x.RuleID] {
 				continue
 			}
 			if h, ok := was[x.Fingerprint]; ok { // the same problem, on an edited line
@@ -178,6 +179,9 @@ func Replay(repo gitx.Repo, head string, most int, step func(done, all int)) (Ti
 	})
 	return t, nil
 }
+
+// reOthers matches copies of other people's code. Their past is not here.
+var reOthers = regexp.MustCompile(`(?:^|/)(?:node_modules|bower_components|jspm_packages|vendor|third_party|site-packages)/`)
 
 // Rules about something that was taken away. They are about a push, not about
 // the state of the code.
