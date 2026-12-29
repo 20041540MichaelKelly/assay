@@ -188,6 +188,9 @@ func (w *walker) removed(r redos.Remover, t tok, i int) {
 	if !ok || w.repeated(i) || r("ab/") == "" || r("<b>") == "" { // the last two: it takes out any folder or any tag
 		return
 	}
+	if s := "<script>x</script>"; strings.HasPrefix(out, "<script") && r(s) == s { // only empty ones, to tidy up
+		return
+	}
 	x := comesBack
 	x.msg = "This takes out “" + out + "” once. What is left can hold it again: “" + in + "” comes out as “" + out + "”."
 	w.report(x, t, nil)

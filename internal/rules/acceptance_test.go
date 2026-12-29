@@ -129,8 +129,8 @@ func TestAcceptanceAll(t *testing.T) {
 		cwe string
 	}{"R101": {finding.High, "CWE-295"}, "R105": {finding.Critical, "CWE-347"}, "R110": {finding.Critical, "CWE-94"}, "R115": {finding.High, "CWE-732"}}
 	all := All()
-	if len(all) != 18 {
-		t.Errorf("%d rules, want 18", len(all))
+	if len(all) != 20 {
+		t.Errorf("%d rules, want 20", len(all))
 	}
 	if !sort.SliceIsSorted(all, func(i, j int) bool { return all[i].ID < all[j].ID }) {
 		t.Error("not sorted")

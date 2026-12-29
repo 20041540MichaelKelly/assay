@@ -14,6 +14,8 @@ import (
 // asked describes such a finding. In a package that is not published the same
 // code is only worth a word.
 var asked = map[kind]rule{
+	kSQL: {"L201", "SQL built from what a caller passes in", "It becomes part of an SQL statement. As soon as it comes from a user, they can read or change any data the query can reach.",
+		"Take the value as a query parameter ($1 or ?), and pick table and column names from a fixed list.", "CWE-89", "A05:2025", finding.Medium},
 	kCmd: {"L202", "Command built from what a caller passes in", "It becomes part of a shell command. As soon as it comes from a user, a file name for example, they can run any command.",
 		"Start the program directly with a list of arguments and no shell: execFile(name, [arg]) or spawn(name, [arg]).", "CWE-78", "A05:2025", finding.High},
 	kCode: {"L203", "Code built from what a caller passes in", "It becomes part of a program that is then run. As soon as it comes from a user, they can run anything.",

@@ -454,6 +454,15 @@ var (
 	// R112
 	reCurl = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n|]*\|[ \t]*(?:sudo[ \t]+)?(?:\S*/)?(?:sh|bash|zsh|python[0-9.]*)\b`)
 
+	// R124
+	reHTTPProgram = regexp.MustCompile(`(?im)\bhttp://([a-z0-9.\-\[\]:]+)/[^\s"'\x60<>()]*\.(?:exe|msi|dmg|pkg|deb|rpm|apk|jar|zip|tar\.gz|tgz|tar\.xz|tar\.bz2|7z|ps1|sh|appimage|dll|whl|run)(?:["'\x60\s?#)]|$)`)
+	reLocalHost   = regexp.MustCompile(`^(?:localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[|[^.]+$|.*\.(?:local|internal|test|localhost|lan)(?::|$)|(?:.*\.)?example\.)`)
+
+	// R125
+	reLogCall = regexp.MustCompile(`\b(?:console\.(?:log|info|debug|warn|error)|(?:log|logger|logging|winston|this\.logger|req\.log|slog)\.(?:info|debug|warn|warning|error|log|trace|Println|Printf|Print|Info|Debug|Warn|Error|Infof|Debugf|Errorf)|print|fmt\.Print(?:ln|f)?)\(`)
+	reLogged  = regexp.MustCompile(`(?i)[^\w.\-]((?:[\w$]+\??\.)*(?:\w*(?:password|passwd|passphrase|client_?secret|api_?secret|app_?secret|secret_?key|access_?key|api_?key|access_?token|auth_?token|refresh_?token|id_?token|session_?token|bearer_?token|api_?token|private_?key)))\b`)
+	reMasked  = regexp.MustCompile(`(?i)mask|redact|hide|\blen\(|\.slice\(|\.substr|truncat|sanitiz`)
+
 	// R117: build tools copy variables with these prefixes into the page
 	rePublicSecret = regexp.MustCompile(`(?i)\b(?:VITE|(?:NEXT|NUXT|EXPO)_PUBLIC|REACT_APP|VUE_APP|GATSBY|PUBLIC)_(?:\w+_)?(?:SECRET|PASSWORD|PASSWD|PRIVATE_?KEY|SERVICE_?ROLE)(?:_?KEY|_?TOKEN|_?VALUE|_(?:DEV|TEST|STAGING|PROD|PRODUCTION|\d+))*\b`)
 
@@ -946,6 +955,53 @@ var allRules = []Rule{
 		Fix:     "Use the pull_request trigger, which gets no secrets for forks. If you need this one, do not check out or run the pull request's code in it.",
 		Langs:   []string{"yaml"}, hits: hitsR118,
 	},
+	{
+		ID: "R124", Title: "Program fetched without encryption", Severity: finding.Medium, CWE: "CWE-494", OWASP: "A08:2025",
+		Message: "It comes over plain http://, so anyone on the way can swap it for their own, and it then runs here.",
+		Fix:     "Use an https:// address, and check the file against a known checksum.",
+		Langs:   []string{"js", "python", "go", "docker", "shell", "yaml"}, hits: hitsR124,
+	},
+	{
+		ID: "R125", Title: "Secret written to the log", Severity: finding.Medium, CWE: "CWE-532", OWASP: "A09:2025",
+		Message: "Logs are kept for long, copied to other services, and read by more people than the secret is meant for.",
+		Fix:     "Leave it out, or log only whether it is there.",
+		Langs:   []string{"js", "python", "go"}, hits: hitsR125,
+	},
+}
+
+// hitsR124 finds programs and archives that are downloaded over plain http.
+func hitsR124(c *fileCtx) []int {
+	if !bytes.Contains(c.low, []byte("http://")) {
+		return nil
+	}
+	var out []int
+	for _, m := range reHTTPProgram.FindAllSubmatchIndex(c.code, -1) {
+		if h := string(c.low[m[2]:m[3]]); !reLocalHost.MatchString(h) {
+			out = append(out, m[0])
+		}
+	}
+	return out
+}
+
+// hitsR125 finds calls that log a value whose name says it is a secret.
+func hitsR125(c *fileCtx) []int {
+	if finding.IsTest(c.path) || !hasSecretWord(c.low) && !bytes.Contains(c.low, []byte("key")) {
+		return nil
+	}
+	var out []int
+	for _, cl := range c.callsOf(c.masked, "", reLogCall) {
+		for _, m := range reLogged.FindAllSubmatchIndex(c.masked[cl.open:min(cl.end, cl.open+600)], -1) {
+			s, e := cl.open+m[2], cl.open+m[3]
+			next := bytes.TrimLeft(c.masked[e:min(e+40, len(c.masked))], " \t\r\n")
+			prev := bytes.TrimRight(c.masked[max(0, s-40):s], " \t\r\n")
+			if len(next) > 0 && strings.IndexByte("(?.=:", next[0]) >= 0 && !bytes.HasPrefix(next, []byte("==")) || bytes.HasSuffix(prev, []byte("!")) || bytes.HasSuffix(prev, []byte("typeof")) || reMasked.Match(c.masked[cl.open:min(cl.end, cl.open+600)]) {
+				continue // a call, a question, a part of it such as .length, or a masked form
+			}
+			out = append(out, cl.s)
+			break
+		}
+	}
+	return out
 }
 
 // hitsR116 looks at the raw text, because the trick is played with comments and strings.

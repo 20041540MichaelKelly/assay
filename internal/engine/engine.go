@@ -104,6 +104,7 @@ func scan(f finding.File, p *taint.Project) scanned {
 			out.note = note
 		}
 	}
+	out.fs = onePattern(out.fs)
 	// Given here, where every copy of a line is seen, so that a second copy of
 	// an accepted line does not pass for the first.
 	defer func() { finding.SetFingerprints(out.fs) }()
@@ -118,6 +119,33 @@ func scan(f finding.File, p *taint.Project) scanned {
 		}
 		if x := &out.fs[i]; strings.HasPrefix(x.RuleID, "S") && x.Line >= 1 && x.Line <= len(lines) {
 			x.Raw = lines[x.Line-1]
+		}
+	}
+	return out
+}
+
+// onePattern drops the finding about a pattern that can hang when there is one
+// that shows how text gets to it.
+func onePattern(fs []finding.Finding) []finding.Finding {
+	used := map[int]bool{}
+	for _, f := range fs {
+		if f.RuleID != "T210" && f.RuleID != "L210" {
+			continue
+		}
+		used[f.Line] = true
+		for _, s := range f.Trace {
+			if s.Path == "" && s.Note == taint.PatternHere {
+				used[s.Line] = true
+			}
+		}
+	}
+	if len(used) == 0 {
+		return fs
+	}
+	out := fs[:0]
+	for _, f := range fs {
+		if f.RuleID != "R119" || !used[f.Line] {
+			out = append(out, f)
 		}
 	}
 	return out

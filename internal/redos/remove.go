@@ -5,6 +5,12 @@ import "strings"
 // Remover is what x.replace(pattern, "") does to a text.
 type Remover func(text string) string
 
+// Replacer is what x.replace(pattern, with) does to a text. It is nil for a
+// pattern this package cannot read.
+func Replacer(pattern, flags string, python, all bool, with string) Remover {
+	return replacer(pattern, flags, python, all, with)
+}
+
 // Plain removes a fixed text: the first one, or all of them.
 func Plain(what string, all bool) Remover {
 	n := 1
@@ -17,6 +23,10 @@ func Plain(what string, all bool) Remover {
 // Pattern removes what a pattern matches: the first match, or all of them. It
 // is nil for a pattern this package cannot read.
 func Pattern(pattern, flags string, python, all bool) Remover {
+	return replacer(pattern, flags, python, all, "")
+}
+
+func replacer(pattern, flags string, python, all bool, with string) Remover {
 	if len(pattern) > 1000 {
 		return nil
 	}
@@ -28,10 +38,11 @@ func Pattern(pattern, flags string, python, all bool) Remover {
 	if err != nil {
 		return nil
 	}
-	return func(s string) string { return p.remove(s, all) }
+	to := []rune(with)
+	return func(s string) string { return p.replace(s, all, to) }
 }
 
-func (p *program) remove(text string, all bool) string {
+func (p *program) replace(text string, all bool, with []rune) string {
 	m := &machine{program: p, in: []rune(text), mem: make([]int, p.slots), limit: 100_000}
 	var out []rune
 	done := false
@@ -49,6 +60,9 @@ func (p *program) remove(text string, all bool) string {
 		}
 		if ok {
 			done = !all
+		}
+		if ok {
+			out = append(out, with...)
 		}
 		if ok && end > at {
 			at = end

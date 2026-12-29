@@ -73,6 +73,10 @@ func TestMerging(t *testing.T) {
 		{"deep clone", `function clone(o) { const out = {}; for (const k in o) { out[k] = typeof o[k] === "object" ? clone(o[k]) : o[k] } return out }`, false},
 		{"flat copy", `function copy(a, b) { for (const k in b) a[k] = b[k]; return a }`, false},
 		{"sort by reduce", `function sort(o) { return Object.keys(o).sort().reduce((a, k) => { a[k] = sort(o[k]); return a }, {}) }`, false},
+		{"path set by reduce", `function set(obj, path, v) { const ks = path.split("."); const last = ks.pop(); ks.reduce((o, k) => (o[k] = o[k] || {}), obj)[last] = v }`, true},
+		{"path set by reduce, long form", `function set(obj, path, v) { path.split(".").reduce(function (o, k, i, a) { if (i === a.length - 1) { o[k] = v } return o[k] }, obj) }`, true},
+		{"path read by reduce", `function get(obj, path) { return path.split(".").reduce((o, k) => o && o[k], obj) }`, false},
+		{"new object by reduce", `function pick(obj, path) { return path.split(".").reduce((o, k) => { o[k] = obj[k]; return o }, {}) }`, false},
 		{"cache", `function put(key, value) { const e = seen[key] || (seen[key] = { key }); refresh(e); data[key] = value } function refresh(e) { last = e }`, false},
 	} {
 		if got := rulesIn("js", c.src) == "T212"; got != c.bad {

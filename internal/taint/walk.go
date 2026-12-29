@@ -36,6 +36,13 @@ type origin struct {
 	name      string // the property that was read, as in options.target
 	option    bool   // and it was read from the options
 	steps     []finding.Step
+	filters   []filter // replacements it has been through
+}
+
+// filter is a replace(pattern, to) for every match.
+type filter struct {
+	p  pattern
+	to string
 }
 
 // val is what is known about a value. No origins means it is safe.
@@ -238,6 +245,7 @@ type walker struct {
 	classes []class
 	inst    map[string]val // what methods leave in this.name
 	pats    map[string]*pattern
+	lists   map[string]bool    // names for lists of keys
 	bodies  map[int]int        // where the body of a function begins → where the function does
 	lits    map[[2]int]pattern // see written
 }
@@ -1185,6 +1193,9 @@ func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth 
 			}
 			if a, ok := w.argFor(f, o.param, args); ok && o.fn == f.id {
 				v := w.eval(w.kwarg(a), a[1], sc, depth+1).without(kAll &^ o.k)
+				if o.part {
+					v = v.inside()
+				}
 				out.from = join(out, v.step(line, "goes through "+f.name+"()")).from
 			}
 		}
@@ -1242,6 +1253,18 @@ func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth 
 		if meth == "replace" || meth == "replaceAll" || meth == "concat" || meth == "join" {
 			for _, a := range args {
 				v = join(v, w.eval(w.kwarg(a), a[1], sc, depth+1))
+			}
+			if len(args) == 2 && meth[0] == 'r' && w.lang == "js" && v.bad(kSlow) {
+				if p, ok := w.patternAt(args[0][0], args[0][1]); ok && strings.Contains(p.flags, "g") {
+					if to, ok := w.alone(args[1]); ok && to.kind == lex.String {
+						v.from = append([]origin(nil), v.from...)
+						for i := range v.from {
+							if o := &v.from[i]; len(o.filters) < 12 {
+								o.filters = append(o.filters[:len(o.filters):len(o.filters)], filter{p, undo(to.text)})
+							}
+						}
+					}
+				}
 			}
 			// id.replace(/[^a-z0-9]/gi, "") keeps only what the class lists
 			if len(args) == 2 && meth[0] == 'r' && w.lang == "js" {

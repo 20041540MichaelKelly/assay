@@ -266,8 +266,8 @@ func TestBinaryAndUnknownLanguages(t *testing.T) {
 
 func TestAllSortedAndName(t *testing.T) {
 	rs := All()
-	if len(rs) != 18 {
-		t.Fatalf("want 18 rules, got %d", len(rs))
+	if len(rs) != 20 {
+		t.Fatalf("want 20 rules, got %d", len(rs))
 	}
 	for i := 1; i < len(rs); i++ {
 		if rs[i-1].ID >= rs[i].ID {
