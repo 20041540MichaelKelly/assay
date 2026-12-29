@@ -475,7 +475,17 @@ func (p *Project) readExports(f finding.File, m *module) {
 			if k >= len(ts) {
 				continue
 			}
-			if ts[k].kind == lex.Ident {
+			if ts[k].id("async") && k+1 < len(ts) {
+				k++
+			}
+			if ts[k].id("function") { // by its own name, or by the one that assigned gives it
+				m.exports["default"] = "exports"
+				if n := k + 1 + boolInt(ts[k+1].is("*")); n < len(ts) && ts[n].kind == lex.Ident {
+					m.exports["default"] = ts[n].text
+				}
+			} else if ts[k].is("(") || ts[k].kind == lex.Ident && k+1 < len(ts) && ts[k+1].is("=>") {
+				m.exports["default"] = "exports"
+			} else if ts[k].kind == lex.Ident {
 				m.exports["default"] = ts[k].text
 			} else if ts[k].is("{") {
 				for _, r := range w.args(k, len(ts)) {

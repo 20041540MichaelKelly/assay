@@ -35,6 +35,7 @@ type origin struct {
 	page      bool   // read back from the page
 	name      string // the property that was read, as in options.target
 	option    bool   // and it was read from the options
+	field     bool   // it is one field of an object, under a name that the program gave it
 	steps     []finding.Step
 	filters   []filter // replacements it has been through
 }
@@ -52,6 +53,8 @@ type val struct {
 	host      bool // begins with text that fixes the host of a URL
 	slash     bool // begins with a single "/"
 	turn      bool // the path that was asked for, with a slash added or taken off
+	text      bool // holds words from the program itself
+	re        bool // built from text that looks like a pattern
 }
 
 func (v val) bad(k kind) bool {
@@ -97,7 +100,7 @@ func (v val) step(line int, note string) val {
 }
 
 func join(a, b val) val {
-	out := val{sql: a.sql || b.sql, html: a.html || b.html, host: a.host && b.host, slash: a.slash && b.slash, turn: a.turn || b.turn}
+	out := val{sql: a.sql || b.sql, html: a.html || b.html, host: a.host && b.host, slash: a.slash && b.slash, turn: a.turn || b.turn, text: a.text || b.text, re: a.re || b.re}
 	out.from = append(out.from, a.from...)
 next:
 	for _, o := range b.from {
@@ -105,6 +108,7 @@ next:
 			if p.fn == o.fn && p.param == o.param {
 				out.from[i].k |= o.k
 				out.from[i].part = p.part || o.part
+				out.from[i].field = p.field && o.field
 				out.from[i].small = p.small && o.small
 				continue next
 			}
@@ -131,6 +135,7 @@ type fn struct {
 	owner  string // see walker.owner
 	class  string // the class it makes objects of
 	a, b   int    // its body
+	walks  bool   // it returns an object that was reached with keys from its caller; see merging
 }
 
 type paramSink struct {
@@ -245,9 +250,9 @@ type walker struct {
 	classes []class
 	inst    map[string]val // what methods leave in this.name
 	pats    map[string]*pattern
-	lists   map[string]bool    // names for lists of keys
 	defs    map[string][2]int  // see define
 	out     *module            // what the file exports; see lookup
+	looks   map[int]look       // see lookedUp
 	bodies  map[int]int        // where the body of a function begins → where the function does
 	lits    map[[2]int]pattern // see written
 }
@@ -325,13 +330,14 @@ func scanFile(f finding.File, proj *Project, hops int) (out []finding.Finding, f
 	// Go round until what is known about each function stops changing, so the
 	// order functions are written in does not matter.
 	for round := 0; round < 5; round++ {
-		w.hits, w.order, w.cb, w.dirty = map[string]finding.Finding{}, nil, map[int]val{}, false
+		w.hits, w.order, w.cb, w.dirty, w.looks = map[string]finding.Finding{}, nil, map[int]val{}, false, nil
 		top := &scope{vars: map[string]val{}}
 		w.walk(0, len(w.ts), top, 0)
 		if !w.dirty {
 			break
 		}
 	}
+	w.lookups()
 	w.library()
 	w.merging()
 	if !finding.IsTest(w.path) {
@@ -645,7 +651,8 @@ func (w *walker) eval(a, b int, sc *scope, depth int) val {
 	}
 	var out val
 	first, fixed, sep, n := true, false, false, 0
-	own := false // the piece before is the path that was asked for
+	said, pieces := false, 0 // a piece holds words of the program
+	own := false             // the piece before is the path that was asked for
 	lit, texts := "", 0
 	for i := a; i < b; {
 		w.tick()
@@ -713,6 +720,8 @@ func (w *walker) eval(a, b int, sc *scope, depth int) val {
 		if t.kind == lex.String && t.text == "" { // the empty start of a template
 			continue
 		}
+		pieces++
+		said = said || v.text
 		if !first {
 			v = v.without(kOwn)
 		}
@@ -722,7 +731,7 @@ func (w *walker) eval(a, b int, sc *scope, depth int) val {
 		out.slash = slash
 		first = false
 	}
-	if lit != "" && strings.TrimSpace(lit) != "" {
+	if said && pieces > 1 {
 		out = out.inside()
 	}
 	out.host = fixed
@@ -758,12 +767,14 @@ func fixesHost(s string) bool {
 }
 
 // literal says what a string on its own tells. A long one is read only once.
+var reLooksRE = regexp.MustCompile(`^\^|\.[*+]|\[\^|\(\?[:=!]|\\\\[wdsbWDSB]|[)\]][*+]`)
+
 func (w *walker) literal(i int) val {
 	t := w.ts[i].text
 	if v, ok := w.long[i]; ok {
 		return v
 	}
-	v := val{sql: reSQL.MatchString(t + " "), html: reHTML.MatchString(t), host: fixesHost(t), slash: strings.HasPrefix(t, "/")}
+	v := val{sql: reSQL.MatchString(t + " "), html: reHTML.MatchString(t), host: fixesHost(t), slash: strings.HasPrefix(t, "/"), text: strings.TrimSpace(t) != "", re: reLooksRE.MatchString(t)}
 	if len(t) > 500 {
 		if w.long == nil {
 			w.long = map[int]val{}
@@ -889,6 +900,13 @@ func (w *walker) primary(i, end int, sc *scope, depth int) (val, int) {
 		parts = w.real(parts)
 		v = w.name(parts, t, sc)
 	default:
+		if t.kind == lex.Regex && i+3 < end && w.ts[i+1].is(".") && w.ts[i+2].id("exec") && w.ts[i+3].is("(") {
+			if p, ok := w.patternAt(i, i+1); ok {
+				v = w.picked(p, w.eval(i+4, w.mate(i+3, end), sc, depth+1))
+			}
+			i = min(w.mate(i+3, end)+1, end)
+			break
+		}
 		return val{}, i + 1
 	}
 	// calls, indexes and members after it
@@ -1015,7 +1033,14 @@ func (w *walker) object(i, end int, sc *scope, depth int, fields map[string]val)
 		if fields != nil && key != "" {
 			fields[key] = v
 		}
-		all = join(all, val{from: v.from})
+		x := val{from: v.from}
+		if s < a[1] && !w.ts[s].is("...") && len(v.from) > 0 {
+			x.from = append([]origin(nil), v.from...)
+			for i := range x.from {
+				x.from[i].field = true
+			}
+		}
+		all = join(all, x)
 	}
 	return all
 }
@@ -1214,6 +1239,10 @@ func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth 
 		out := f.ret
 		out.from = nil
 		for _, o := range f.ret.from {
+			if o.fn >= 0 && o.fn != f.id && f.path == "" { // what the constructor was given, or the function around it
+				out.from = append(out.from, o)
+				continue
+			}
 			if o.fn < 0 {
 				o.steps = in(f.path, o.steps)
 				if f.path != "" && len(o.steps) < maxSteps {
@@ -1232,8 +1261,11 @@ func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth 
 		}
 		return out
 	}
-	if w.lang == "go" && (name == "fmt.Sprintf" || name == "fmt.Errorf") && len(args) > 0 {
+	if len(args) > 0 && (w.lang == "go" && (name == "fmt.Sprintf" || name == "fmt.Errorf") || w.lang == "js" && (name == "util.format" || meth == "sprintf" || name == "printf")) {
 		return w.sprintf(args, sc, depth)
+	}
+	if w.lang == "js" && meth == "vsprintf" && len(args) > 0 {
+		return w.any(args, sc, depth).inside()
 	}
 	if w.sp.passSet[name] || len(parts) > 1 && w.sp.passSet[meth] && len(recv.from) == 0 {
 		var v val
@@ -1255,7 +1287,22 @@ func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth 
 				v = v.without(kPath)
 			}
 		}
+		if meth == "concat" && (recv.text || v.text) {
+			v = v.inside()
+		}
 		return v
+	}
+	if w.lang == "js" && len(args) == 1 && len(parts) > 1 { // what a pattern picks out of a text
+		switch {
+		case (meth == "match" || meth == "matchAll") && len(recv.from) > 0:
+			if p, ok := w.patternAt(args[0][0], args[0][1]); ok {
+				return w.picked(p, recv)
+			}
+		case meth == "exec" && open > 2:
+			if p, ok := w.patternAt(open-3, open-2); ok {
+				return w.picked(p, w.eval(args[0][0], args[0][1], sc, depth+1))
+			}
+		}
 	}
 	if w.sp.methSet[meth] && len(recv.from) > 0 {
 		v := recv
@@ -1307,6 +1354,13 @@ func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth 
 		return v
 	}
 	if (meth == "join" || meth == "concat" || meth == "format") && len(args) > 0 { // [a, b].join(" ")
+		if meth == "concat" {
+			v := join(recv, w.any(args, sc, depth))
+			if v.text {
+				v = v.inside()
+			}
+			return v
+		}
 		return recv.inside()
 	}
 	return val{}
@@ -1322,7 +1376,7 @@ func (w *walker) sprintf(args [][2]int, sc *scope, depth int) val {
 		return w.any(args, sc, depth)
 	}
 	text := w.ts[f].text
-	v := val{sql: reSQL.MatchString(text + " "), html: reHTML.MatchString(text), slash: strings.HasPrefix(text, "/")}
+	v := val{sql: reSQL.MatchString(text + " "), html: reHTML.MatchString(text), slash: strings.HasPrefix(text, "/"), text: strings.TrimSpace(reVerb.ReplaceAllString(text, "")) != ""}
 	n := 1
 	for _, m := range reVerb.FindAllStringSubmatchIndex(text, -1) {
 		verb := text[m[2]:m[3]]
@@ -1334,7 +1388,7 @@ func (w *walker) sprintf(args [][2]int, sc *scope, depth int) val {
 		}
 		x := w.eval(args[n][0], args[n][1], sc, depth+1)
 		n++
-		if strings.Contains("dtfgexXobcU", verb) {
+		if strings.Contains("dtfgexXobcU", verb) || verb == "i" {
 			continue // a number
 		}
 		if m[0] > 0 && fixesHost(text[:m[0]]) || n > 2 && m[0] > 0 && !strings.Contains(text[:m[0]], "://%") && strings.HasPrefix(text, "%") {
@@ -1343,6 +1397,9 @@ func (w *walker) sprintf(args [][2]int, sc *scope, depth int) val {
 		v.from = join(v, x).from
 	}
 	v.host = fixesHost(text)
+	if v.text {
+		v = v.inside()
+	}
 	return v
 }
 
@@ -1350,6 +1407,13 @@ func (w *walker) sprintf(args [][2]int, sc *scope, depth int) val {
 // other object that happens to share a name is not followed, except in Go, where
 // the receiver can have any name.
 func (w *walker) known(parts []string) *fn {
+	if w.lang == "js" && len(parts) > 1 { // module.exports.build(x)
+		if parts[0] == "module" && parts[1] == "exports" && len(parts) > 2 {
+			parts = parts[2:]
+		} else if parts[0] == "exports" {
+			parts = parts[1:]
+		}
+	}
 	n := parts[len(parts)-1]
 	own := len(parts) == 1 || len(parts) == 2 && (w.lang == "go" || parts[0] == "this" || parts[0] == "self" || parts[0] == "cls")
 	if own {
@@ -1359,7 +1423,49 @@ func (w *walker) known(parts []string) *fn {
 			return nil
 		}
 	}
+	if fs := w.byNam[n]; w.lang == "js" && len(parts) == 2 && len(fs) == 1 && w.ownedBy(fs[0], parts[0]) {
+		return fs[0]
+	}
 	return w.outside(parts)
+}
+
+var reAnything = regexp.MustCompile(`(?:^|[^\\])(?:\\\\)*(?:\.|\\S|\[\\s\\S\]|\[\\S\\s\])[*+{]`)
+var reAllBut = regexp.MustCompile(`\[\^([^\]]*)\][*+{]`)
+
+// picked is what a pattern takes out of a text: all of it for (.*), nothing that
+// can do harm for (\d+), and for ([^/]+) one part of a path.
+func (w *walker) picked(p pattern, v val) val {
+	if reAnything.MatchString(p.re) {
+		return v.without(kOwn | kSlow | kHang)
+	}
+	m := reAllBut.FindAllStringSubmatch(p.re, -1)
+	if m == nil {
+		return val{}
+	}
+	drop := kOwn | kSlow | kHang | kSSRF | kRedirect
+	for _, x := range []struct {
+		k     kind
+		chars string
+	}{{kPath, "/"}, {kXSS, "<>"}} {
+		all := true
+		for _, c := range m {
+			all = all && strings.ContainsAny(c[1], x.chars)
+		}
+		if all {
+			drop |= x.k
+		}
+	}
+	return v.without(drop)
+}
+
+// ownedBy says whether f is written in the object called name: const name = { f(x) {…} }.
+func (w *walker) ownedBy(f *fn, name string) bool {
+	at, ok := strings.CutPrefix(f.owner, "object ")
+	if !ok {
+		return false
+	}
+	k, err := strconv.Atoi(at)
+	return err == nil && k > 1 && k < len(w.ts) && w.ts[k-1].is("=") && w.ts[k-2].id(name)
 }
 
 // in marks steps that happened in another file.
@@ -1512,6 +1618,11 @@ func (w *walker) hit(v val, k kind, at tok, what string, sc *scope) {
 			if r = fromPage; w.proj != nil && w.proj.published(w.path) {
 				r.sev = finding.Medium
 			}
+		}
+		if what == renderOptions {
+			r.title, r.sev = "Template options from the request", finding.High
+			r.msg = "Everything the user sends becomes an option of the template. Some engines, EJS and Handlebars for example, also read their settings from there, and with those a user can read files or run code."
+			r.fix = "Pick out what the page needs: res.render(\"page\", { name: req.query.name })."
 		}
 		if k == kSSRF && w.browser() {
 			r.title, r.sev = "Page loads data from an address a user picks", finding.Low

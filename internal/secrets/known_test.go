@@ -94,11 +94,16 @@ func TestSecretsInComments(t *testing.T) {
 		{"in a string that holds //", "a.js", "const u = 'http://x'; const password = '" + pw + "'\n", finding.High},
 		{"in the documentation", "docs/setup/config.js", "const password = '" + pw + "'\n", finding.Low},
 		{"in a package that was copied in", "node_modules/x/index.js", "const password = '" + pw + "'\n", finding.Low},
+		{"in the example of an API", "a.ts", "@ApiProperty({\n  example: {\n    name: 'x',\n    password: '" + pw + "',\n  },\n})\n", finding.Low},
+		{"in the first data of a database", "scripts/seed.ts", "const password = '" + pw + "'\n", finding.Low},
 	} {
 		fs := hs(c.path, c.src)
 		if len(fs) != 1 || fs[0].Severity != c.sev {
 			t.Errorf("%s: %+v", c.name, fs)
 		}
+	}
+	if fs := hs("deploy/install.sh", "sed -i 's|APP_SECRET=.*|APP_SECRET='\"$(openssl rand -base64 32)\"'|g' .env\n"); len(fs) > 0 {
+		t.Errorf("a pattern for sed is no secret: %+v", fs)
 	}
 	for _, v := range []string{"development", "production", ";x-amz-security-token", "x-csrf-token,x-api-token"} {
 		if fs := hs("a.js", "const secret = '"+v+"'\n"); len(fs) > 0 {

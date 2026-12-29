@@ -76,7 +76,8 @@ var (
 	reFirebase = regexp.MustCompile(`(?i)firebase|authDomain|messagingSenderId|storageBucket`)
 	reAlgolia  = regexp.MustCompile(`(?i)docsearch|algolia|indexName`)
 	reMaps     = regexp.MustCompile(`(?i)maps\.google(?:apis)?\.com/maps`)
-	reDocs     = regexp.MustCompile(`(?i)(?:^|/)(?:docs?|documentation)/|\.ngdoc$`)
+	reDocs     = regexp.MustCompile(`(?i)(?:^|/)(?:docs?|documentation|seeds?|seeders)/|(?:^|/)seeds?[-._][^/]*$|\.ngdoc$`)
+	reExample  = regexp.MustCompile(`(?i)\bexamples?["']?\s*[:=(]`)
 )
 
 // meantToBeSeen says whether a value is a key that belongs in a web page.
@@ -144,6 +145,9 @@ func (a *around) judge(c cand, line int) *verdict {
 				return &verdict{"Algolia key", "Algolia's search key is meant to be seen, and this looks like one. The admin key looks the same, and it can change or delete everything.",
 					"Check in Algolia's dashboard that this is the search-only key. If it is the admin key, revoke it.", finding.Low}
 			}
+		}
+		if reExample.MatchString(strings.Join(a.lines[max(0, line-6):line], "\n")) {
+			return &verdict{r.title, r.message + " It stands in an example, so it may be made up.", fixText, finding.Low}
 		}
 		if t, ok := a.comment(line, c.s+1); ok {
 			sev := finding.Medium

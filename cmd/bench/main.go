@@ -172,19 +172,30 @@ func get(data string, s set, holes []hole) {
 	})
 }
 
-// inPackage takes the name of the package off a path that starts with it.
+// inPackage finds the file that a place means. Some entries put the name of the
+// package in front of the path, and some give only the name of the file.
 func inPackage(h hole, dir string) []place {
 	files, err := gitx.Repo{Dir: dir}.Tree(h.commit("before"))
 	if err != nil {
 		return h.places
 	}
 	out := slices.Clone(h.places)
+next:
 	for i, p := range out {
 		for rest, more := p.Path, true; more; _, rest, more = strings.Cut(rest, "/") {
 			if _, ok := files[rest]; ok {
 				out[i].Path = rest
-				break
+				continue next
 			}
+		}
+		var named []string
+		for f := range files {
+			if strings.HasSuffix(f, "/"+p.Path) && !finding.IsOthers(f) && !finding.IsTest(f) {
+				named = append(named, f)
+			}
+		}
+		if len(named) == 1 {
+			out[i].Path = named[0]
 		}
 	}
 	return out
@@ -243,7 +254,12 @@ func gradeOne(data string, h hole) result {
 		}
 		as := []alert{}
 		for _, f := range g.Findings {
-			if !files[f.Path] {
+			if !files[f.Path] { // it may end in one of these files all the same
+				for _, s := range f.Trace {
+					if files[s.Path] {
+						as = append(as, alert{Path: s.Path, From: s.Line, To: s.Line, Rule: f.RuleID})
+					}
+				}
 				continue
 			}
 			a := alert{Path: f.Path, From: f.Line, To: f.Line, Rule: f.RuleID}

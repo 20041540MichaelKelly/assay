@@ -355,6 +355,9 @@ func genericValueOK(v string) bool {
 	if strings.IndexFunc(v, unicode.IsSpace) >= 0 {
 		return false
 	}
+	if strings.HasPrefix(v, ".*") { // s|SECRET=.*|SECRET=new|
+		return false
+	}
 	if isPlaceholder(v) || dottedName.MatchString(v) || rePlainWord.MatchString(v) || meantToBeSeen(v) {
 		return false
 	}

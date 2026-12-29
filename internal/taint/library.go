@@ -1,6 +1,7 @@
 package taint
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/20041540MichaelKelly/assay/internal/finding"
@@ -33,6 +34,7 @@ type api struct {
 	parts [][2]int        // values written right where they are exported
 	calls map[string]bool // functions that this file calls itself
 	given []given         // what the exported functions give back
+	loose bool            // exports[name] = …: anything can be in it
 }
 
 // given is an object, or a function, that an exported function returns. Its
@@ -63,6 +65,15 @@ func (w *walker) exports() *api {
 					}
 				}
 				x.parts = append(x.parts, [2]int{n, w.mate(n, len(ts))})
+				for _, a := range w.args(n, len(ts)) { // new Type("x", { construct: build })
+					if o := w.skipNL(a[0], a[1]); o < a[1] && ts[o].is("{") {
+						for _, r := range w.args(o, a[1]) {
+							if n := w.idents(r); len(n) == 1 || len(n) == 2 && w.hasPunct(r, ":") {
+								x.names[n[len(n)-1]] = true
+							}
+						}
+					}
+				}
 			}
 			return
 		}
@@ -132,6 +143,9 @@ func (w *walker) exports() *api {
 				}
 				value(n + 1)
 			}
+			if n+1 < len(ts) && ts[n].is("[") && w.mate(n, len(ts))+1 < len(ts) && ts[w.mate(n, len(ts))+1].is("=") {
+				x.loose = true
+			}
 		case t.kind == lex.Ident && ts[i+1].is("(") && !ts[i+1].tpl:
 			if e := w.mate(i+1, len(ts)); e+1 < len(ts) && ts[e+1].is("{") && !(i > 0 && ts[i-1].is(".")) {
 				continue // it is being written, not called
@@ -143,6 +157,22 @@ func (w *walker) exports() *api {
 		}
 	}
 	made := w.factories()
+	for i := 2; i+1 < len(ts); i++ { // const x = (() => { … return { run } })(); module.exports = x
+		if !ts[i].is("(") || ts[i].tpl || !ts[i-1].is("=") || ts[i-2].kind != lex.Ident || !x.names[ts[i-2].text] || ts[i].mate < 0 {
+			continue
+		}
+		if e := ts[i].mate + 1; e < len(ts) && !ts[e].is("(") && !(ts[ts[i].mate-1].is(")") && ts[i].mate-1 > i) {
+			continue
+		}
+		for _, f := range w.fns {
+			if f.path == "" && f.at > i && f.at <= i+2 && f.inner == 0 {
+				if made == nil {
+					made = map[*fn]bool{}
+				}
+				made[f] = true
+			}
+		}
+	}
 	for n, f := range w.fns {
 		if n < 400 && (made[f] || f.inner == 0 && f.path == "" && x.public(w, f)) {
 			w.returned(f, x)
@@ -245,7 +275,7 @@ func (w *walker) hasExports(a, b int) bool {
 
 // public says whether others can call f.
 func (x *api) public(w *walker, f *fn) bool {
-	if len(x.names)+len(x.parts)+len(x.given) == 0 || strings.HasPrefix(f.name, "_") || strings.HasPrefix(f.name, "#") {
+	if len(x.names)+len(x.parts)+len(x.given) == 0 && !x.loose || strings.HasPrefix(f.name, "_") || strings.HasPrefix(f.name, "#") {
 		return false
 	}
 	p := w.prevSig(f.at)
@@ -285,6 +315,12 @@ func (x *api) inPart(i int) bool {
 	return false
 }
 
+// reSaysCode matches the names of what is there to be run. eval(options.ratio) is a surprise.
+var reSaysCode = regexp.MustCompile(`(?i)code|script|source|src|expr|func|^fn$|callback|^cb$|body|^js|template|tpl|te?xt|str|command|cmd|content|program|eval|snippet|module|input|data|args|^\w?$`)
+
+// reSaysPattern matches the names of what is meant to be a pattern.
+var reSaysPattern = regexp.MustCompile(`(?i)pattern|regex|^re$|rgx|match|filter|glob|rule|expr|mask|format|source|delim|separator|^\w?$`)
+
 // library finds what strangers can do to a file.
 func (w *walker) library() {
 	if w.lang != "js" || finding.IsTest(w.path) {
@@ -304,6 +340,9 @@ func (w *walker) library() {
 			continue
 		}
 		for _, s := range f.sinks {
+			if s.what == "require()" || s.what == "import()" {
+				continue // loading what the caller names is ordinary
+			}
 			r, ok := asked[s.k]
 			if s.k == kSel {
 				r, ok = selector, s.name != "" && !saysHTML(s.name) && !s.part
@@ -314,7 +353,8 @@ func (w *walker) library() {
 			if !ok || s.param >= len(f.params) {
 				continue
 			}
-			if !s.part && s.k != kSlow && s.k != kSel && (s.k != kXSS || saysHTML(first(s.name, f.params[s.param]))) {
+			if !s.part && s.k != kSlow && s.k != kSel && (s.k != kXSS || saysHTML(first(s.name, f.params[s.param]))) && (s.k != kCode || reSaysCode.MatchString(first(s.name, f.params[s.param]))) &&
+				(s.k != kRegexp || reSaysPattern.MatchString(first(s.name, f.params[s.param]))) {
 				continue // it does what its name says
 			}
 			if !made {

@@ -3,6 +3,7 @@ package taint
 import (
 	"encoding/json"
 	"path"
+	"regexp"
 	"strings"
 
 	"github.com/20041540MichaelKelly/assay/internal/lex"
@@ -15,10 +16,15 @@ import (
 // modules maps the name of a package to the name the rules use for it.
 var modules = map[string]string{
 	"child_process": "child_process", "mz/child_process": "child_process", "child-process-promise": "child_process", "cross-spawn": "child_process.spawn", "shell-exec": "child_process.exec",
+	"async-execute": "child_process.exec", "async-exec": "child_process.exec", "await-exec": "child_process.exec", "then-exec": "child_process.exec", "sync-exec": "child_process.exec", "exec-sync": "child_process.exec", "execsync": "child_process.exec",
+	"node-exec-promise": "child_process", "promisify-child-process": "child_process", "child-process-es6-promise": "child_process", "child_process_promise": "child_process",
 	"fs": "fs", "fs/promises": "fs", "fs-extra": "fs", "graceful-fs": "fs", "mz/fs": "fs", "path": "path", "path/posix": "path", "url": "url", "vm": "vm", "util": "util",
 	"http": "http", "https": "https", "http2": "http2", "node-fetch": "fetch", "cross-fetch": "fetch", "axios": "axios", "got": "got", "request": "request", "request-promise": "request", "request-promise-native": "request",
 	"fstream": "fstream", "needle": "needle", "superagent": "superagent", "undici": "undici", "shelljs": "shelljs", "execa": "execa", "jquery": "$",
 }
+
+// reInterop matches the helpers that compilers put around a module.
+var reInterop = regexp.MustCompile(`^(?:__importStar|__importDefault|__toESM|_*interop\w*)$`)
 
 // expr reads a value that is a module or a part of one: require("x").y,
 // promisify(cp.exec), or a name that is already known. It returns the index
@@ -31,16 +37,16 @@ func (w *walker) module(i int) (string, int) {
 	if ts[i].id("await") {
 		i++
 	}
-	if i+3 < len(ts) && (ts[i].id("require") || ts[i].id("import") || ts[i].id("__importStar") || ts[i].id("__importDefault")) && ts[i+1].is("(") {
+	if i+3 < len(ts) && (ts[i].id("require") || ts[i].id("import") || reInterop.MatchString(ts[i].text)) && ts[i+1].is("(") {
 		if ts[i+2].kind != lex.String {
 			if ts[i].id("require") {
 				return "", 0
 			}
 			name, n := w.module(i + 2) // __importStar(require("x"))
-			if n == 0 || !ts[n].is(")") {
+			if n == 0 || ts[i+1].mate < 0 || !ts[n].is(")") && !ts[n].is(",") {
 				return "", 0
 			}
-			return w.members(name, n+1)
+			return w.members(name, ts[i+1].mate+1)
 		}
 		name := modules[strings.TrimPrefix(ts[i+2].text, "node:")]
 		if name == "" || !ts[i+3].is(")") {
@@ -94,6 +100,13 @@ func (w *walker) findNames() {
 			for _, r := range w.args(i+1, len(ts)) {
 				if t, ok := w.alone(r); ok && t.kind == lex.Ident {
 					w.serves[t.text] = true
+				} else if a := w.skipNL(r[0], r[1]); a < r[1] && ts[a].kind == lex.Ident { // this.handle, this.handle.bind(this)
+					if p, _ := w.chain(a, r[1]); len(p) > 1 {
+						if p[len(p)-1] == "bind" {
+							p = p[:len(p)-1]
+						}
+						w.serves[p[len(p)-1]] = true
+					}
 				}
 			}
 		case ts[i].is("=") && i > 0:
@@ -220,6 +233,9 @@ func (w *walker) real(parts []string) []string {
 	}
 	head := parts[0]
 	if name := w.mods[head]; name != "" {
+		if len(parts) > 1 && parts[1] == "default" {
+			parts = parts[1:]
+		}
 		return append(strings.Split(name, "."), parts[1:]...)
 	}
 	if w.selfs[head] {

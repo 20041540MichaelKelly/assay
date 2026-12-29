@@ -85,6 +85,7 @@ func (q question) answer() (Verdict, bool) {
 	if err != nil {
 		return Verdict{}, false
 	}
+	prog.every = strings.Contains(q.flags, "g")
 	g, ok := graphOf(root)
 	if !ok || len(g.loops) == 0 {
 		return Verdict{}, false

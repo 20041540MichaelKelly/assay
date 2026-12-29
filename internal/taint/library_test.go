@@ -94,6 +94,14 @@ func TestWhatProvesAValue(t *testing.T) {
 	}
 }
 
+// strict ? A : B is not an object with a key A.
+func TestOneOfTwoPatterns(t *testing.T) {
+	const src = "const A = /^([^-]+)-([a-z]+)([!-~]*)$/;\nconst B = /\\s+$/;\nexports.f = (s, strict) => s.match(strict ? A : B);\n"
+	if got := inPackage(src, nil); got != "L210" {
+		t.Errorf("got [%s]", got)
+	}
+}
+
 func TestInsertHTML(t *testing.T) {
 	for src, want := range map[string]string{
 		"const q = new URLSearchParams(location.search).get('q');\ndocument.execCommand('insertHTML', false, q);\n":                "T204",

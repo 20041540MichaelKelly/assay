@@ -67,6 +67,7 @@ func compiled(t *testing.T, re, flags string) *program {
 	if err != nil {
 		t.Fatal(re, err)
 	}
+	p.every = strings.Contains(flags, "g")
 	return p
 }
 

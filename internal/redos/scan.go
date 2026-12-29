@@ -40,6 +40,8 @@ func Literals(lang string, src []byte) []Literal {
 					out = append(out, Literal{p, f, t})
 				}
 			case t.Kind != lex.String || i < 2 || !is(i-1, "("):
+			case lang == "js" && is(i-3, ".") && (is(i-2, "match") || is(i-2, "search")): // text.match("^a+$") makes a pattern of it
+				out = append(out, Literal{Pattern: unquote(t.Text), Token: t})
 			case lang == "js" && is(i-2, "RegExp"):
 				l := Literal{Pattern: unquote(t.Text), Token: t}
 				if is(i+1, ",") && i+2 < len(ts) && ts[i+2].Kind == lex.String {

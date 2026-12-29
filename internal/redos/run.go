@@ -36,6 +36,7 @@ type program struct {
 	code   []inst
 	slots  int
 	python bool
+	every  bool // look for all matches
 }
 
 func compile(root *node, groups int, python bool) (*program, error) {
@@ -309,8 +310,8 @@ func (m *machine) run(pc, pos, want int) (int, bool) {
 	}
 }
 
-// search looks for a match anywhere in the text. It says how many steps that
-// took, and stops at the limit.
+// search looks for a match anywhere in the text, or for all of them when every
+// is set. It says how many steps that took, and stops at the limit.
 func (p *program) search(text string, limit int) (steps int, found, over bool) {
 	m := &machine{program: p, in: []rune(text), mem: make([]int, p.slots), limit: limit}
 	for start := 0; start <= len(m.in); start++ {
@@ -318,8 +319,11 @@ func (p *program) search(text string, limit int) (steps int, found, over bool) {
 			m.mem[i] = -1
 		}
 		m.stack = m.stack[:0]
-		if _, ok := m.run(0, start, -1); ok {
-			return m.steps, true, false
+		if end, ok := m.run(0, start, -1); ok {
+			if !p.every {
+				return m.steps, true, false
+			}
+			start = max(start, end-1) // go on behind it
 		}
 		if m.over {
 			return m.steps, false, true

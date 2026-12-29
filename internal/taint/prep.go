@@ -24,7 +24,7 @@ func (t tok) id(s string) bool { return t.kind == lex.Ident && t.text == s }
 
 func prep(lang string, src []lex.Token) []tok {
 	if lang == "js" {
-		src = dropGenerics(src)
+		src = direct(dropGenerics(src))
 	}
 	if lang == "python" {
 		src = pyBlocks(src)
@@ -108,6 +108,33 @@ func dropGenerics(ts []lex.Token) []lex.Token {
 		out = append(out, ts[i])
 	}
 	return out
+}
+
+// direct writes (0, fs_1.readFile)(x), which is what compilers make of an
+// imported function, as fs_1.readFile(x).
+func direct(ts []lex.Token) []lex.Token {
+	punct := func(i int, s string) bool { return i < len(ts) && ts[i].Kind == lex.Punct && ts[i].Text == s }
+	var out []lex.Token
+	from := 0
+	for i := 0; i+5 < len(ts); i++ {
+		if !punct(i, "(") || ts[i+1].Kind != lex.Number || ts[i+1].Text != "0" || !punct(i+2, ",") || ts[i+3].Kind != lex.Ident {
+			continue
+		}
+		e := i + 4
+		for punct(e, ".") && e+1 < len(ts) && ts[e+1].Kind == lex.Ident {
+			e += 2
+		}
+		if !punct(e, ")") || !punct(e+1, "(") {
+			continue
+		}
+		out = append(append(out, ts[from:i]...), ts[i+3:e]...)
+		from = e + 1
+		i = e
+	}
+	if from == 0 {
+		return ts
+	}
+	return append(out, ts[from:]...)
 }
 
 // genericEnd finds the token closing a type argument list that is followed by "(".
