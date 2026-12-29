@@ -20,7 +20,7 @@ func TestNewCallIntoOldHelper(t *testing.T) {
 	w.commit("call it", map[string]string{"src/r.js": caller})
 	r := w.grade(Push{})
 	w.want(r, "F", "T201")
-	if f := r.Findings[0]; f.Path != "src/r.js" || f.Line != 3 || !strings.Contains(f.Trace[len(f.Trace)-1].Note, "src/repo.js:2") {
+	if f := r.Findings[0]; f.Path != "src/r.js" || f.Line != 3 || f.Trace[len(f.Trace)-1] != (finding.Step{Path: "src/repo.js", Line: 2, Note: "reaches db.query()"}) {
 		t.Errorf("%+v", f)
 	}
 }

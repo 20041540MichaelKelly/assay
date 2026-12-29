@@ -36,8 +36,8 @@ func Repairs(w io.Writer, r engine.Repairs, written, color bool) error {
 		if x.File != f.Path {
 			fmt.Fprintf(&b, "  in %s\n", term(x.File))
 		}
-		for _, l := range strings.Split(strings.TrimSuffix(x.Diff, "\n"), "\n") {
-			if strings.HasPrefix(l, "--- ") || strings.HasPrefix(l, "+++ ") || strings.HasPrefix(l, "@@ ") || l == "" {
+		for _, l := range strings.Split(patch(x.Diff), "\n") {
+			if strings.HasPrefix(l, "@@ ") || l == "" {
 				continue
 			}
 			s := "  " + string(l[0]) + " " + cut(code(l[1:]), 300)

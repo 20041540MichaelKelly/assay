@@ -59,6 +59,15 @@ type cand struct {
 // matcher is one provider pattern. sec is the capture group holding the
 // secret (0 means the whole match). When token is set the match must stand
 // alone; check, if set, applies further rule-specific tests.
+// Rules lists the rules of this package, for the documentation.
+func Rules() []finding.Finding {
+	var out []finding.Finding
+	for id, r := range ruleTable {
+		out = append(out, finding.Finding{RuleID: id, Title: r.title, Message: r.message, Severity: r.sev, CWE: r.cwe, OWASP: r.owasp})
+	}
+	return out
+}
+
 type matcher struct {
 	rule  string
 	re    *regexp.Regexp

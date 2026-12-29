@@ -50,6 +50,9 @@ func cmdDiff(args []string, env func(string) string, stdout, stderr io.Writer, d
 	if err != nil {
 		return failf(stderr, "%v", err)
 	}
+	if err := engine.Suggest(repo, headSHA, &res); err != nil {
+		return failf(stderr, "%v", err)
+	}
 	return emit(res, &o, env, stdout, stderr, dir)
 }
 

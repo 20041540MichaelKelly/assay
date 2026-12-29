@@ -89,7 +89,28 @@ func markdown(r finding.Result, l limits) *bytes.Buffer {
 			b.WriteString("\n")
 		}
 		field("Fix", f.Fix)
+		if x := f.Repair; x != nil {
+			fmt.Fprintf(b, "**Repair, graded again on a copy:** in %s, it %s.\n\n", short(x.File), md(x.Did, l.field))
+			if len(x.Diff) <= l.field {
+				var lines []string
+				for _, s := range strings.Split(patch(x.Diff), "\n") {
+					if s != "" {
+						lines = append(lines, s[:1]+code(s[1:]))
+					}
+				}
+				b.WriteString(fenced("diff", strings.Join(lines, "\n")))
+			}
+			field("For you to check", x.Then)
+		}
 		b.WriteString("</details>\n\n")
+	}
+	if n := min(len(r.Fixed), l.items); n > 0 {
+		fmt.Fprintf(b, "## Repaired by this push (%d)\n\n", len(r.Fixed))
+		for _, f := range sorted(r.Fixed)[:n] {
+			fmt.Fprintf(b, "- %s, %s, %s, %s%s\n", f.Severity, short(f.RuleID), short(f.Title), where(f), still(f))
+		}
+		more(len(r.Fixed), n, "repaired problems are")
+		b.WriteString("\n")
 	}
 
 	if n := min(len(r.Ignored), l.items); n > 0 {
@@ -120,6 +141,12 @@ func markdown(r finding.Result, l limits) *bytes.Buffer {
 		more(len(r.Notes), n, "notes are")
 	}
 	return b
+}
+
+// patch is a diff without its first two lines, which name the file.
+func patch(diff string) string {
+	l := strings.SplitN(strings.TrimSuffix(diff, "\n"), "\n", 3)
+	return l[len(l)-1]
 }
 
 // md makes s safe in Markdown prose, a table cell or a <summary>, in about
@@ -194,12 +221,16 @@ func foldSuffix(s, suffix string) bool {
 
 // fence puts code in a block whose fence is longer than any run of backticks in it.
 func fence(code string, limit int) string {
-	code = cut(head(code, limit), limit)
-	if code == "" {
+	return fenced("", cut(head(code, limit), limit))
+}
+
+// fenced puts a fence around text that is clean already.
+func fenced(lang, text string) string {
+	if text == "" {
 		return ""
 	}
 	longest, run := 0, 0
-	for _, c := range code {
+	for _, c := range text {
 		if c != '`' {
 			run = 0
 			continue
@@ -208,5 +239,5 @@ func fence(code string, limit int) string {
 		longest = max(longest, run)
 	}
 	ticks := strings.Repeat("`", max(3, longest+1))
-	return ticks + "\n" + code + "\n" + ticks + "\n\n"
+	return ticks + lang + "\n" + text + "\n" + ticks + "\n\n"
 }

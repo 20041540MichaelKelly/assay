@@ -148,7 +148,7 @@ func History(w io.Writer, t engine.Timeline, name string, now time.Time, color b
 				fmt.Fprintf(&b, "    in: %s %s %s\n", date(h.In.Time), h.In.Commit[:min(7, len(h.In.Commit))], term(cut(h.In.Subject, 80)))
 			}
 			if h.Out != nil {
-				fmt.Fprintf(&b, "    out: %s %s %s\n", date(h.Out.Time), h.Out.Commit[:min(7, len(h.Out.Commit))], term(cut(h.Out.Subject, 80)))
+				fmt.Fprintf(&b, "    out: %s %s %s%s\n", date(h.Out.Time), h.Out.Commit[:min(7, len(h.Out.Commit))], term(cut(h.Out.Subject, 80)), still(f))
 			}
 		}
 		if n > limit {

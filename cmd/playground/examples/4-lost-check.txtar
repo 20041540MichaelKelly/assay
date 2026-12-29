@@ -1,0 +1,59 @@
+Login check lost in a tidy-up
+want: G301
+-- before/app/api/notes/[id]/route.ts --
+import { db } from "@/lib/db";
+import { whoIsThis } from "@/lib/who";
+
+export async function DELETE(
+  req: Request, { params }: Ctx,
+) {
+  const me = await whoIsThis(req);
+  if (!me) {
+    return new Response(null, { status: 401 });
+  }
+  const { id } = await params;
+  await db.note.delete({ where: { id } });
+  return new Response(null, { status: 204 });
+}
+-- before/app/api/notes/route.ts --
+import { db } from "@/lib/db";
+import { whoIsThis } from "@/lib/who";
+
+export async function GET(req: Request) {
+  const me = await whoIsThis(req);
+  if (!me) {
+    return new Response(null, { status: 401 });
+  }
+  return Response.json(
+    await db.note.findMany());
+}
+-- before/app/api/tags/route.ts --
+import { db } from "@/lib/db";
+import { whoIsThis } from "@/lib/who";
+
+export async function GET(req: Request) {
+  const me = await whoIsThis(req);
+  if (!me) {
+    return new Response(null, { status: 401 });
+  }
+  return Response.json(
+    await db.tag.findMany());
+}
+-- before/lib/who.ts --
+import { cookies } from "next/headers";
+import { readToken } from "./token";
+
+export async function whoIsThis(req: Request) {
+  const jar = await cookies();
+  return readToken(jar.get("me")?.value);
+}
+-- after/app/api/notes/[id]/route.ts --
+import { db } from "@/lib/db";
+
+export async function DELETE(
+  _req: Request, { params }: Ctx,
+) {
+  const { id } = await params;
+  await db.note.delete({ where: { id } });
+  return new Response(null, { status: 204 });
+}

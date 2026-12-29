@@ -463,7 +463,7 @@ func houseChecks(files []changed, before *taint.Project) *regexp.Regexp {
 	if len(names) == 0 {
 		return nil
 	}
-	return regexp.MustCompile(`\b(?:` + strings.Join(names, "|") + `)\b`)
+	return regexp.MustCompile(`\b(?:` + strings.Join(names, "|") + `)\b\s*(?:[(),.\]]|$)`) // where it is used, not where a text has the word
 }
 
 // loadChecks says whether a SvelteKit page still has a check on the session

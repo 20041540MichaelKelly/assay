@@ -1,0 +1,29 @@
+A pattern that hangs
+want: T210
+-- before/src/signup.ts --
+import type { Request, Response } from "express";
+import { accounts } from "./accounts";
+
+export async function signup(
+  req: Request, res: Response,
+) {
+  const { email } = req.body;
+  await accounts.create({ email });
+  res.sendStatus(201);
+}
+-- after/src/signup.ts --
+import type { Request, Response } from "express";
+import { accounts } from "./accounts";
+
+const EMAIL = /^([\w.-]+)+@(\w+\.)+\w+$/;
+
+export async function signup(
+  req: Request, res: Response,
+) {
+  const { email } = req.body;
+  if (!EMAIL.test(email)) {
+    return res.sendStatus(400);
+  }
+  await accounts.create({ email });
+  res.sendStatus(201);
+}

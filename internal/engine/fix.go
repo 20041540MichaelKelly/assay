@@ -8,10 +8,13 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/20041540MichaelKelly/assay/internal/finding"
 	"github.com/20041540MichaelKelly/assay/internal/fix"
+	"github.com/20041540MichaelKelly/assay/internal/gitx"
+	"github.com/20041540MichaelKelly/assay/internal/secrets"
 	"github.com/20041540MichaelKelly/assay/internal/taint"
 )
 
@@ -262,6 +265,59 @@ func FixFolder(dir string, now time.Time, only func(finding.Finding) bool, keep 
 	return out, err
 }
 
+const (
+	maxSuggested = 20               // problems that a report looks for a repair for
+	suggestTime  = 20 * time.Second // and how long it may take
+)
+
+// Suggest adds a repair to the problems of a push that have one. It works on
+// the commit, not on the files on disk, and leaves out lines with a secret.
+func Suggest(repo gitx.Repo, head string, res *finding.Result) error {
+	if len(res.Findings) == 0 {
+		return nil
+	}
+	blobs, err := repo.OpenBlobs()
+	if err != nil {
+		return err
+	}
+	defer blobs.Close()
+	var lock sync.Mutex
+	t, err := commitTree(repo, blobs, &lock, head)
+	if err != nil {
+		return err
+	}
+	suggest(newRepairer(t), res.Findings)
+	return nil
+}
+
+func suggest(r *repairer, fs []finding.Finding) {
+	from := time.Now()
+	for i := range fs[:min(len(fs), maxSuggested)] {
+		x := &fs[i]
+		if x.Commit != "" || strings.HasPrefix(x.RuleID, "S") || time.Since(from) > suggestTime {
+			continue
+		}
+		r.o.over = map[string]finding.File{} // each on its own
+		did := false
+		done, _ := r.one(x.Path, func(y finding.Finding) bool {
+			return !did && y.RuleID == x.RuleID && y.LineText() == x.LineText()
+		}, func(string, []byte) bool { did = true; return true })
+		if len(done) == 0 {
+			continue
+		}
+		d := done[0]
+		if len(secrets.New().Scan(finding.File{Path: d.File, Lang: finding.LangOf(d.File), Content: []byte(d.Before)})) > 0 {
+			d.Diff = Diff(d.File, []byte(d.Before), []byte(d.After), 0) // no lines around it: they may hold a secret
+			if len(secrets.New().Scan(finding.File{Path: d.File, Lang: finding.LangOf(d.File), Content: []byte(reDiffSign.ReplaceAllString(d.Diff, ""))})) > 0 {
+				continue
+			}
+		}
+		x.Repair = &finding.Repair{File: d.File, Did: d.Did, Then: d.Then, Diff: d.Diff}
+	}
+}
+
+var reDiffSign = regexp.MustCompile(`(?m)^(?:[-+ ]|@@.*$)`)
+
 // dependencies answers whether the project uses a package, by its manifests.
 func dependencies(t *tree) func(string) bool {
 	var text []byte
@@ -282,7 +338,7 @@ func dependencies(t *tree) func(string) bool {
 
 // Diff writes the change to a file the way git does, with n lines around it.
 func Diff(p string, a, b []byte, n int) string {
-	x, y := strings.Split(string(a), "\n"), strings.Split(string(b), "\n")
+	x, y := diffLines(string(a)), diffLines(string(b))
 	var out strings.Builder
 	ops := lineDiff(x, y)
 	for i := 0; i < len(ops); {
@@ -325,6 +381,16 @@ func Diff(p string, a, b []byte, n int) string {
 		return ""
 	}
 	return "--- a/" + p + "\n+++ b/" + p + "\n" + out.String()
+}
+
+// diffLines splits a file for Diff. A last line that does not end is followed by
+// the words that git uses for it.
+func diffLines(s string) []string {
+	l := splitLines(s)
+	if len(l) > 0 && !strings.HasSuffix(s, "\n") {
+		l[len(l)-1] += "\n\\ No newline at end of file"
+	}
+	return l
 }
 
 type lineOp struct {

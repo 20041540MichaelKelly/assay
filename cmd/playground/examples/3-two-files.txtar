@@ -1,0 +1,48 @@
+One hole, two files
+want: T202 L202
+-- before/routes/photos.js --
+import { Router } from "express";
+import { shrink } from "../lib/images.js";
+
+export const photos = Router();
+
+photos.post("/:id/shrink", async (req, res) => {
+  await shrink(req.params.id, 800);
+  res.sendStatus(204);
+});
+-- before/lib/images.js --
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+
+export function shrink(id, width) {
+  return run("convert", [
+    "photos/" + Number(id) + ".jpg",
+    "-resize", String(Number(width)),
+    "small/" + Number(id) + ".jpg",
+  ]);
+}
+-- after/routes/photos.js --
+import { Router } from "express";
+import { shrink } from "../lib/images.js";
+
+export const photos = Router();
+
+photos.post("/:id/shrink", async (req, res) => {
+  const width = req.query.width || "800";
+  await shrink(req.params.id, width);
+  res.sendStatus(204);
+});
+-- after/lib/images.js --
+import { exec } from "node:child_process";
+import { promisify } from "node:util";
+
+const run = promisify(exec);
+
+export function shrink(id, width) {
+  const n = Number(id);
+  return run(
+    `convert photos/${n}.jpg ` +
+    `-resize ${width} small/${n}.jpg`);
+}

@@ -63,6 +63,15 @@ type Step struct {
 	Note string `json:"note"`
 }
 
+// Repair is a change that was tried on a copy: graded again, the problem was
+// gone and nothing new had come in.
+type Repair struct {
+	File string `json:"file"`           // where the change goes; the damage can be done in another file
+	Did  string `json:"did"`            // "sends the value as a query parameter …"
+	Then string `json:"then,omitempty"` // what a person still has to look at
+	Diff string `json:"diff"`
+}
+
 // Finding is one problem at one place.
 type Finding struct {
 	RuleID      string   `json:"ruleId"`
@@ -77,6 +86,7 @@ type Finding struct {
 	Column      int      `json:"column"`
 	Snippet     string   `json:"snippet"` // the offending line, trimmed; never a raw secret
 	Trace       []Step   `json:"trace,omitempty"`
+	Repair      *Repair  `json:"repair,omitempty"` // a change that takes it away
 	Fingerprint string   `json:"fingerprint"`
 	Commit      string   `json:"commit,omitempty"` // set when found in history rather than the final state
 	Raw         string   `json:"-"`                // the line as written, for telling secrets apart; never printed

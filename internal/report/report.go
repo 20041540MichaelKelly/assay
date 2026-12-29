@@ -150,6 +150,20 @@ func Terminal(w io.Writer, r finding.Result, color bool) error {
 		for _, s := range f.Trace {
 			fmt.Fprintf(&b, "    %s: %s\n", term(at(s)), term(s.Note))
 		}
+		if f.Repair != nil {
+			line("  repair: assay fix", f.Repair.Did)
+		}
+	}
+
+	if len(r.Fixed) > 0 {
+		heading("Repaired by this push", len(r.Fixed))
+	}
+	for i, f := range sorted(r.Fixed) {
+		if i == 40 {
+			fmt.Fprintf(&b, "  … and %d more\n", len(r.Fixed)-i)
+			break
+		}
+		fmt.Fprintf(&b, "  - %s  %s  %s  %s:%d%s\n", f.Severity, term(f.RuleID), term(f.Title), term(f.Path), f.Line, still(f))
 	}
 
 	if len(r.Ignored) > 0 {
@@ -184,6 +198,15 @@ func term(s string) string { return strings.ReplaceAll(clean(s), "##[", "## [") 
 func grade(r finding.Result) (g string, scored bool) {
 	g = first(clean(r.Grade), "-")
 	return g, g != "-"
+}
+
+// still says what is left to do after a problem went out of the files. A secret
+// stays in every older commit.
+func still(f finding.Finding) string {
+	if strings.HasPrefix(f.RuleID, "S") {
+		return " (still in git's history, so it has to be revoked)"
+	}
+	return ""
 }
 
 func sevColor(s finding.Severity) string {

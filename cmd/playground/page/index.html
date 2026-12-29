@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Assay: grade a push in your browser</title>
+<meta name="description" content="Assay grades every git push for security, A to F. Change the code on this page and the real engine grades it as you type. Nothing you write leaves the page.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The browser holds the page to its promise: it may load its own files and talk to nobody else. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="plate" id="plate">
+  <div class="metal lead on"></div>
+  <div class="wrap">
+    <nav><b>Assay</b><a href="https://github.com/20041540MichaelKelly/assay">Code on GitHub</a></nav>
+    <div class="face">
+      <div>
+        <h1>Every push gets a grade</h1>
+        <p>Change the code below and watch. The real engine runs in this page and grades it as you type. Nothing you write leaves it.</p>
+      </div>
+      <div class="struck" role="status">
+        <svg class="mark" id="mark" viewBox="0 0 100 100" aria-hidden="true"></svg>
+        <div><span class="score" id="score"></span><span class="why" id="why"></span></div>
+      </div>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="pushes" id="pushes" role="group" aria-label="Pushes to try"></div>
+  <div class="tool">
+    <section class="stone" id="stone" aria-label="The code">
+      <div class="bar">
+        <div class="seg" role="group" aria-label="Which version to show">
+          <button type="button" id="was">Before</button><button type="button" id="is">After the push</button>
+        </div>
+        <button type="button" class="quiet pen" id="pen">Edit</button>
+        <button type="button" class="quiet" id="again">Reset</button>
+        <svg class="mini" id="mini" viewBox="0 0 100 100" role="img"></svg>
+      </div>
+      <div class="code" id="code"><div class="stack" id="stack"></div></div>
+      <div class="load" id="load"><i></i></div>
+      <p class="state" id="state">Loading the engine</p>
+    </section>
+    <section class="finds" id="finds" aria-label="What it found"></section>
+  </div>
+</main>
+</body>
+</html>

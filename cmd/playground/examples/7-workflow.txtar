@@ -1,0 +1,26 @@
+A workflow strangers can run
+want: R110 R118
+-- before/.github/workflows/test.yml --
+name: Test
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm ci && npm test
+-- after/.github/workflows/test.yml --
+name: Test
+on: pull_request_target
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: npm ci && npm test
+      - run: |
+          echo "${{ github.event.pull_request.title }}"

@@ -1,0 +1,36 @@
+A merge that reaches every object
+want: T212
+-- before/server/settings.js --
+import express from "express";
+import { store } from "./store.js";
+
+export const settings = express.Router();
+
+settings.get("/", (req, res) => {
+  res.json(store.current);
+});
+-- after/server/settings.js --
+import express from "express";
+import { store } from "./store.js";
+
+export const settings = express.Router();
+
+function merge(into, from) {
+  for (const key in from) {
+    if (typeof from[key] === "object") {
+      into[key] = into[key] || {};
+      merge(into[key], from[key]);
+    } else {
+      into[key] = from[key];
+    }
+  }
+}
+
+settings.get("/", (req, res) => {
+  res.json(store.current);
+});
+
+settings.patch("/", (req, res) => {
+  merge(store.current, req.body);
+  res.json(store.current);
+});

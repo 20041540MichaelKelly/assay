@@ -79,6 +79,7 @@ func cmdCI(args []string, env func(string) string, stdout, stderr io.Writer, dir
 	now := time.Now()
 	repo := gitx.Repo{Dir: ws}
 	var res finding.Result
+	head := ""
 	switch event {
 	case "push":
 		if ev.Deleted {
@@ -91,17 +92,25 @@ func cmdCI(args []string, env func(string) string, stdout, stderr io.Writer, dir
 		}
 		toMain := ev.Repository.DefaultBranch != "" && ev.Ref == "refs/heads/"+ev.Repository.DefaultBranch
 		res, err = engine.GradePush(repo, engine.Push{Base: base, Head: ev.After, Main: ev.Repository.DefaultBranch, ToMain: toMain, Pass: o.pass, Now: now})
+		head = ev.After
 	case "pull_request", "pull_request_target":
 		if ev.PullRequest == nil {
 			return failf(stderr, "the event has no pull_request, so there is nothing to compare")
 		}
 		pr := ev.PullRequest
 		res, err = engine.GradePush(repo, engine.Push{Base: pr.Base.SHA, Head: pr.Head.SHA, Main: pr.Base.Ref, ToMain: false, Pass: o.pass, Now: now})
+		head = pr.Head.SHA
 	default:
 		res, err = engine.GradeFolder(ws, o.pass, now)
 	}
 	if err != nil {
 		return failf(stderr, "%v", err)
+	}
+
+	if head != "" {
+		if err := engine.Suggest(repo, head, &res); err != nil { // the grade stands without them
+			fmt.Fprintf(stderr, "assay: could not look for repairs: %v\n", err)
+		}
 	}
 
 	// Every output is written, whatever the grade; the first write error is

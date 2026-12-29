@@ -3,4 +3,3 @@
 *.test
 *.prof
 *.wasm
-/dist/

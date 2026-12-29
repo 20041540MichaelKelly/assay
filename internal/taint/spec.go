@@ -67,7 +67,7 @@ func Rules() []finding.Finding {
 			}
 		}
 	}
-	for _, r := range []rule{pollution, fromPage, selector, firstOnly, comesBack, halfBlock, crash} {
+	for _, r := range []rule{pollution, fromPage, selector, firstOnly, comesBack, halfBlock, crash, openRoute} {
 		out = append(out, finding.Finding{RuleID: r.id, Title: r.title, Message: r.msg, Fix: r.fix, Severity: r.sev, CWE: r.cwe, OWASP: r.owasp})
 	}
 	return out

@@ -818,6 +818,7 @@ type house struct {
 // gate is a function that may turn people away.
 type gate struct {
 	asks  bool
+	name  string // what the function itself is called
 	path  string
 	line  int
 	known bool
@@ -892,7 +893,7 @@ func (h *house) look(file, name string, depth int) (g gate) {
 		if t := d.ts[a]; d.lang != "js" && !(t.id("def") || t.id("async") || t.id("func") || t.id("class")) {
 			continue
 		}
-		g = gate{asks: d.asks(a, b), path: d.path, line: d.ts[a].line, known: true}
+		g = gate{asks: d.asks(a, b), name: parts[len(parts)-1], path: d.path, line: d.ts[a].line, known: true}
 		if !g.asks { // it may leave that to another one
 			var e Entry
 			d.look(&e, a, b)
@@ -988,6 +989,14 @@ type peer struct {
 	e    Entry
 	call Call
 	gate gate
+}
+
+// check is the name of the check that this route makes; "" when it asks by itself.
+func (p peer) check() string {
+	if p.gate.name != "" || p.call.Name == "" {
+		return p.gate.name
+	}
+	return base(p.call.Name)
 }
 
 type crowd struct {
@@ -1097,8 +1106,8 @@ func (h *house) report(f finding.File, e Entry, g *crowd) finding.Finding {
 	// the check that most of them make
 	n := map[string]int{}
 	for _, p := range g.with {
-		if p.call.Name != "" {
-			n[base(p.call.Name)]++
+		if c := p.check(); c != "" {
+			n[c]++
 		}
 	}
 	best := ""
@@ -1117,7 +1126,7 @@ func (h *house) report(f finding.File, e Entry, g *crowd) finding.Finding {
 		r.fix = "Call " + best + "() here as well, or say why it is meant to be open with an assay:ignore comment."
 		shown := 0
 		for _, p := range g.with {
-			if base(p.call.Name) != best || shown == 2 {
+			if p.check() != best || shown == 2 {
 				continue
 			}
 			if shown == 0 && p.gate.path != "" {
@@ -1159,6 +1168,10 @@ func base(name string) string {
 
 func plural(kind string) string { return kind + "s" }
 
+// rePlainName matches names that say nothing about a check. A route often leaves
+// all its work to a handler; that one asks, but it is not the check.
+var rePlainName = regexp.MustCompile(`(?i:handler|router|service|repository|controller)$|^(?:handle|get|post|put|patch|delete|remove|create|update|save|load|fetch|find|list|run|exec|execute|main|default|init|send|set|add|next|then|catch|while|error|call|process|render|query|mutate|action|submit|build|make|parse|index|page|data|cache|wrap|with)(?:[A-Z_]\w*)?$`)
+
 // Checks lists the names of the functions that turn people away for the routes
 // of a file. Taking one of them out is taking out a login check.
 func (p *Project) Checks(f finding.File) []string {
@@ -1169,7 +1182,7 @@ func (p *Project) Checks(f finding.File) []string {
 	for _, e := range h.entries(f.Path) {
 		for _, c := range e.Calls {
 			if g := h.gateAt(f.Path, c.Name, 0); g.asks {
-				if n := base(c.Name); !seen[n] && len(n) > 3 {
+				if n := g.name; !seen[n] && len(n) > 3 && !rePlainName.MatchString(n) {
 					seen[n] = true
 					out = append(out, n)
 				}
@@ -1222,7 +1235,7 @@ func Opened(before *Project, old finding.File, after *Project, now finding.File)
 			if !ok || !g.asks { // only its name said so; the rules for names look at that
 				continue
 			}
-			l.By, l.Was = base(c.Name), c.Line
+			l.By, l.Was = g.name, c.Line
 		}
 		out = append(out, l)
 	}

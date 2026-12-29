@@ -125,7 +125,7 @@ func cmdPush(args []string, env func(string) string, stdin io.Reader, stdout, st
 	case broken:
 		return exitError
 	case failed:
-		fmt.Fprintln(stderr, "assay: push stopped: the grade is below the pass mark. git push --no-verify skips this check, but not the one on GitHub.")
+		fmt.Fprintln(stderr, "assay: push stopped: the grade is below the pass mark. assay fix --push offers repairs. git push --no-verify skips this check, but not the one on GitHub.")
 		return exitBelow
 	}
 	return exitPass
