@@ -22,7 +22,7 @@ var asked = map[kind]rule{
 		"Use textContent, or escape the value before it goes into the HTML.", "CWE-79", "A05:2025", finding.Medium},
 	kSlow: {"L210", "Slow pattern on what a caller passes in", "", "Limit the length before the pattern sees it, or rewrite the pattern so that only one part can match each piece of text.", "CWE-1333", "A06:2025", finding.Low},
 	kRegexp: {"L211", "Pattern built from what a caller passes in", "It becomes part of a regular expression. Special characters in it change what is matched, and some make it hang.",
-		"Escape it first (RegExp.escape, escape-string-regexp, re.escape), or compare plain text.", "CWE-1333", "A05:2025", finding.Medium},
+		"Escape it first (RegExp.escape, escape-string-regexp, re.escape), or compare plain text.", "CWE-1333", "A05:2025", finding.Low},
 }
 
 // api is what a file gives to others.
@@ -68,8 +68,20 @@ func (w *walker) exports() *api {
 			}
 		}
 	}
+	defer func() { // const UI = { show(text) {…} }; export default UI
+		for i := 2; i < len(ts); i++ {
+			if ts[i].is("{") && ts[i-1].is("=") && ts[i-2].kind == lex.Ident && x.names[ts[i-2].text] {
+				x.parts = append(x.parts, [2]int{i, w.mate(i, len(ts))})
+			}
+		}
+	}()
 	for i := 0; i+1 < len(ts); i++ {
 		switch t := ts[i]; {
+		case t.id("fn") && i > 1 && ts[i-1].is(".") && (ts[i-2].id("$") || ts[i-2].id("jQuery")): // a jQuery plugin
+			if p, n := w.chain(i, len(ts)); len(p) > 1 && n < len(ts) && ts[n].is("=") {
+				x.names[p[len(p)-1]] = true
+				value(n + 1)
+			}
 		case t.id("export"):
 			k := i + 1
 			if ts[k].id("default") {
@@ -183,8 +195,17 @@ func (w *walker) library() {
 		}
 		for _, s := range f.sinks {
 			r, ok := asked[s.k]
-			if !ok || !s.part && s.k != kSlow || s.param >= len(f.params) {
+			if s.k == kSel {
+				r, ok = selector, s.name != "" && !saysHTML(s.name) && !s.part
+			}
+			if s.k == kXSS && reNumber.MatchString(first(s.name, f.params[min(s.param, len(f.params)-1)])) {
 				continue
+			}
+			if !ok || s.param >= len(f.params) {
+				continue
+			}
+			if !s.part && s.k != kSlow && s.k != kSel && (s.k != kXSS || saysHTML(first(s.name, f.params[s.param]))) {
+				continue // it does what its name says
 			}
 			if !made {
 				if s.k != kCmd && s.k != kCode {
@@ -192,7 +213,7 @@ func (w *walker) library() {
 				}
 				r.sev = finding.Low
 			}
-			name := f.params[s.param]
+			name := first(s.name, f.params[s.param])
 			msg := "This function is there for others to call, and it uses what they pass in as " + name + ". " + r.msg
 			if name == "" {
 				msg = "This function is there for others to call, and it uses what they pass in. " + r.msg
@@ -214,6 +235,13 @@ func (w *walker) library() {
 			w.report(r, tok{line: s.line, col: s.col}, append(steps, finding.Step{Line: s.line, Note: "reaches " + s.what}))
 		}
 	}
+}
+
+func first(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 // report adds a finding, once for each line and rule.

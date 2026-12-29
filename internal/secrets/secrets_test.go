@@ -318,3 +318,23 @@ func TestCRLFLines(t *testing.T) {
 		t.Fatalf("line = %d", fs[0].Line)
 	}
 }
+
+func TestNotASecret(t *testing.T) {
+	head := "-----BEGIN " + "PRIVATE KEY-----"
+	for _, c := range []struct{ path, src string }{
+		{"a.js", "s = s.substring('" + head + "'.length);\n"},
+		{"CHANGELOG.md", "* add support of certificates (" + head + ")\n"},
+		{"a.js", "const TOKEN_ISSUER = 'https://appleid.apple.com';\n"},
+		{"a.js", "tokenHeader = 'x-amz-security-token:' + sessionToken;\n"},
+		{"a.js", "var passwordKey = ':_password'\n"},
+	} {
+		if fs := scan(c.path, c.src); len(fs) > 0 {
+			t.Errorf("%s: %s %s", c.src, fs[0].RuleID, fs[0].Title)
+		}
+	}
+	key := strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", 2)
+	expectRules(t, scan("a.js", "const k = `"+head+"\n"+key+"\n`;\n"), "S009")
+	expectRules(t, scan("a.js", "const k = '"+head+"\\n"+key+"'\n"), "S009")
+	expectRules(t, scan("a.js", "const k = '"+head+"\\n' +\n  '"+key+"\\n'\n"), "S009")
+	expectRules(t, scan("a.js", "const password = 'Tr0ub4dor&3xyz'\n"), "S100")
+}

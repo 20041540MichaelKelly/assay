@@ -1023,6 +1023,10 @@ var fieldSource = map[string]bool{"query": true, "body": true, "params": true, "
 func (w *walker) body(f *fn, at, a, b int, expr bool, up *scope, depth int) {
 	sc := &scope{vars: map[string]val{}, up: up, fn: f, owner: w.owner(at, f), inner: up.inner}
 	f.a, f.b, f.owner, f.inner = a, b, sc.owner, up.inner
+	if w.bodies == nil {
+		w.bodies = map[int]int{}
+	}
+	w.bodies[a] = at
 	sc.inner++
 	if sc.owner == "" { // a function inside a method
 		sc.owner = up.owner
@@ -1082,7 +1086,7 @@ func (w *walker) body(f *fn, at, a, b int, expr bool, up *scope, depth int) {
 					case hasCB && n == 0:
 						sc.vars[local] = cb
 					default:
-						sc.vars[local] = sym(idx)
+						sc.vars[local] = sym(idx).named([]string{"options", key})
 					}
 				}
 				idx++
@@ -1369,6 +1373,12 @@ func (w *walker) assign(i, end int, sc *scope, depth int, declare bool, pend *[]
 	}
 	if op != "=" && op != ":=" {
 		old := w.name(left[0].parts, w.ts[start], sc)
+		if t := w.skipNL(a, b); old.bad(kOwn) {
+			if t < b && w.ts[t].kind == lex.String && strings.HasPrefix(w.ts[t].text, "/") {
+				old.turn = true
+			}
+			v = v.without(kOwn)
+		}
 		h, s := old.host, old.slash
 		if old.host || len(old.from) == 0 && old.slash {
 			v = v.without(kSSRF | kRedirect)
@@ -1437,6 +1447,9 @@ func (w *walker) calls(i, end int, sc *scope, depth int, member bool) int {
 		} else {
 			w.sinks(parts, o, end, sc)
 			w.slow(parts, start, n, o, end, sc)
+			w.headers(parts, o, end, sc)
+			w.jquery(parts, o, end, sc)
+			w.crashes(parts, o, end, sc)
 			meth := parts[len(parts)-1]
 			args := w.args(o, end)
 			if len(parts) > 1 && iterators[meth] && len(args) > 0 && n-2 > start {
@@ -1450,6 +1463,9 @@ func (w *walker) calls(i, end int, sc *scope, depth int, member bool) int {
 			}
 			if w.lang == "go" && goFill[meth] && len(args) > 0 {
 				w.fill(parts, start, n, args, sc)
+			}
+			if grows[meth] && len(args) > 0 && !member && n-2 > start {
+				w.grow(start, n-2, args, sc)
 			}
 			if depth >= maxNest {
 				return o + 1
@@ -1480,6 +1496,26 @@ func (w *walker) calls(i, end int, sc *scope, depth int, member bool) int {
 		}
 		return n
 	}
+}
+
+var grows = map[string]bool{"push": true, "unshift": true, "append": true, "extend": true, "insert": true, "add": true}
+
+// grow handles list.push(x): the list now holds what x is.
+func (w *walker) grow(a, b int, args [][2]int, sc *scope) {
+	name, ok := w.plain(a, b)
+	if !ok || strings.Contains(name, "(") {
+		return
+	}
+	var v val
+	for _, r := range args {
+		v = join(v, w.eval(w.kwarg(r), r[1], sc, 0))
+	}
+	if len(v.from) == 0 && !v.html && !v.sql {
+		return
+	}
+	parts := strings.Split(name, ".")
+	old := w.name(parts, w.ts[a], sc)
+	sc.set(name, join(old, val{from: v.step(w.ts[a].line, "added to "+name).from, html: v.html, sql: v.sql}), false)
 }
 
 // fill handles Go calls that write user input into &x.
@@ -1590,6 +1626,13 @@ func (w *walker) sinks(parts []string, open, end int, sc *scope) {
 				continue
 			}
 			v := w.eval(from, a[1], sc, 0)
+			if s.mode == 'o' {
+				fields := map[string]val{}
+				if from < a[1] && w.ts[from].is("{") {
+					w.object(from, a[1], sc, 0, fields)
+				}
+				v = fields["path"]
+			}
 			if (s.kind == kSSRF) && w.lang == "js" && from < a[1] && w.ts[from].is("{") {
 				fields := map[string]val{}
 				w.object(from, a[1], sc, 0, fields)
@@ -1636,6 +1679,9 @@ func (w *walker) sinks(parts []string, open, end int, sc *scope) {
 				continue
 			}
 			v = v.step(line, "passed to "+f.name+"()")
+			if s.part {
+				v = v.inside()
+			}
 			for i := range v.from {
 				for _, st := range in(f.path, s.steps) {
 					if len(v.from[i].steps) < maxSteps {

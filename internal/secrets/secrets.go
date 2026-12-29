@@ -115,13 +115,39 @@ func (scanner) Scan(f finding.File) (out []finding.Finding) {
 		lang = finding.LangOf(f.Path)
 	}
 	test := isTestPath(f.Path)
-	for i, line := range f.Lines() {
+	lines := f.Lines()
+	for i, line := range lines {
 		if line == "" {
 			continue
 		}
-		out = append(out, scanLine(f.Path, i+1, line, lang, test)...)
+		for _, x := range scanLine(f.Path, i+1, line, lang, test) {
+			if x.RuleID == "S009" && (reads[lang] || finding.IsDoc(f.Path)) && !strings.Contains(line, "-----END") && !keyFollows(lines[i:min(i+8, len(lines))]) {
+				continue
+			}
+			out = append(out, x)
+		}
 	}
 	return out
+}
+
+// reads are the languages in which a program may read a key.
+var reads = map[string]bool{"js": true, "python": true, "go": true, "sfc": true, "html": true}
+
+var reKeyText = regexp.MustCompile(`[A-Za-z0-9+/]{32}`)
+
+// keyFollows says whether the lines from a key's header on hold the key. A
+// program that reads keys only names the header.
+func keyFollows(lines []string) bool {
+	i := strings.LastIndex(lines[0], "-----")
+	for k, l := range lines {
+		if k == 0 {
+			l = l[i+5:]
+		}
+		if reKeyText.MatchString(l) {
+			return true
+		}
+	}
+	return false
 }
 
 // scanLine returns the findings for one line, sorted by column.
@@ -318,10 +344,25 @@ func genericValueOK(v string) bool {
 		}
 		letters = letters && isAlnum(v[i]) && v[i] > '9'
 	}
-	if letters && hasKeyword(asciiLower(v)) { // a name such as "accessToken"
+	if (letters || nameLike(v)) && hasKeyword(asciiLower(v)) { // a name such as "accessToken" or "x-csrf-token:"
+		return false
+	}
+	if reAddress.MatchString(v) && !strings.Contains(v, "@") && !strings.Contains(v, "?") { // where to get a token, not the token
 		return false
 	}
 	return entropy(v) >= 3.0-1e-9
+}
+
+var reAddress = regexp.MustCompile(`^(?i)(https?|wss?|file|urn|arn):`)
+
+// nameLike says whether a value is made of words and separators only.
+func nameLike(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if !(isAlnum(v[i]) && v[i] > '9') && strings.IndexByte("-_:.=/", v[i]) < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func hasKeyword(lower string) bool {
@@ -335,12 +376,15 @@ func hasKeyword(lower string) bool {
 
 // realKey turns down a made-up private key written on one line, such as
 // "-----BEGIN PRIVATE KEY-----\nMOCK\n-----END PRIVATE KEY-----".
+// lineJoin takes out what stands between the lines of a key in a program.
+var lineJoin = strings.NewReplacer(`\n`, "", `\r`, "", `\`, "", `"`, "", "'", "", "`", "", "+", "", ",", "", " ", "", "\t", "", "\r", "")
+
 func realKey(line string, loc []int) bool {
 	rest := line[loc[1]:]
 	end := strings.Index(rest, "-----END")
 	if end < 0 { // a header with a sentence after it is somebody writing about keys
 		w := strings.Fields(rest)
-		return len(w) < 2 || len(w[0]) >= 32
+		return len(w) < 2 || len(w[0]) >= 32 || lineJoin.Replace(rest) == ""
 	}
 	n := 0
 	for i := 0; i < end; i++ {

@@ -27,10 +27,14 @@ const (
 type origin struct {
 	fn, param int
 	k         kind
-	str       bool // a plain text field, such as req.query.name
-	part      bool // it has been put into a longer text
-	small     bool // a server takes no more than a few thousand characters of it
-	noObj     bool // can only arrive as text, never as an object
+	str       bool   // a plain text field, such as req.query.name
+	part      bool   // it has been put into a longer text
+	small     bool   // a server takes no more than a few thousand characters of it
+	noObj     bool   // can only arrive as text, never as an object
+	zip       bool   // the name of a file inside an archive
+	page      bool   // read back from the page
+	name      string // the property that was read, as in options.target
+	option    bool   // and it was read from the options
 	steps     []finding.Step
 }
 
@@ -40,6 +44,7 @@ type val struct {
 	sql, html bool // built from text that looks like SQL or HTML
 	host      bool // begins with text that fixes the host of a URL
 	slash     bool // begins with a single "/"
+	turn      bool // the path that was asked for, with a slash added or taken off
 }
 
 func (v val) bad(k kind) bool {
@@ -85,7 +90,7 @@ func (v val) step(line int, note string) val {
 }
 
 func join(a, b val) val {
-	out := val{sql: a.sql || b.sql, html: a.html || b.html, host: a.host && b.host, slash: a.slash && b.slash}
+	out := val{sql: a.sql || b.sql, html: a.html || b.html, host: a.host && b.host, slash: a.slash && b.slash, turn: a.turn || b.turn}
 	out.from = append(out.from, a.from...)
 next:
 	for _, o := range b.from {
@@ -109,7 +114,7 @@ type fn struct {
 	id     int
 	name   string
 	params []string
-	sinks  []paramSink
+	sinks  []paramSink // what its parameters reach
 	ret    val
 	route  bool   // Python: has a route decorator
 	path   string // set when it is in another file
@@ -129,6 +134,7 @@ type paramSink struct {
 	what  string
 	steps []finding.Step
 	part  bool
+	name  string // see origin.name
 	why   string // kSlow: the evidence
 	hard  int    // kSlow: how fast the work grows; 0 is exponential
 }
@@ -220,13 +226,19 @@ type walker struct {
 	long    map[int]val     // see literal
 	fetches map[string]bool // see isFetch
 	where   int             // see browser
+	at      int             // the name that is being read
+	called  bool            // and it is the name of a call
 
 	mods    map[string]string // JavaScript: a name here → what it is
 	selfs   map[string]bool   // other names for this
 	roles   map[string]string // other names for req and res
+	asIs    map[string]bool   // modules that go by their own name
+	protos  map[string]bool   // names with a prototype: they make objects
+	serves  map[string]bool   // functions handed to createServer
 	classes []class
 	inst    map[string]val // what methods leave in this.name
 	pats    map[string]*pattern
+	bodies  map[int]int        // where the body of a function begins → where the function does
 	lits    map[[2]int]pattern // see written
 }
 
@@ -312,6 +324,9 @@ func scanFile(f finding.File, proj *Project, hops int) (out []finding.Finding, f
 	}
 	w.library()
 	w.merging()
+	if !finding.IsTest(w.path) {
+		w.escaping()
+	}
 	return w.result(), w.fns, note
 }
 
@@ -591,6 +606,7 @@ func (w *walker) eval(a, b int, sc *scope, depth int) val {
 	}
 	var out val
 	first, fixed, sep, n := true, false, false, 0
+	own := false // the piece before is the path that was asked for
 	lit, texts := "", 0
 	for i := a; i < b; {
 		w.tick()
@@ -616,6 +632,9 @@ func (w *walker) eval(a, b int, sc *scope, depth int) val {
 		if t.kind == lex.String {
 			if texts++; len(lit) < maxJoined {
 				lit += t.text
+			}
+			if own && strings.HasPrefix(t.text, "/") {
+				out.turn = true
 			}
 			if first {
 				fixed = fixesHost(lit)
@@ -652,6 +671,13 @@ func (w *walker) eval(a, b int, sc *scope, depth int) val {
 				}
 			}
 		}
+		if t.kind == lex.String && t.text == "" { // the empty start of a template
+			continue
+		}
+		if !first {
+			v = v.without(kOwn)
+		}
+		own = first && v.bad(kOwn)
 		slash := out.slash
 		out = join(out, v)
 		out.slash = slash
@@ -818,7 +844,9 @@ func (w *walker) primary(i, end int, sc *scope, depth int) (val, int) {
 		case "function", "func", "lambda", "class":
 			return val{}, end
 		}
+		w.at = i
 		parts, i = w.chain(i, end)
+		w.called = i < end && w.ts[i].is("(")
 		parts = w.real(parts)
 		v = w.name(parts, t, sc)
 	default:
@@ -875,6 +903,8 @@ func (w *walker) primary(i, end int, sc *scope, depth int) (val, int) {
 					v = x
 				} else if m == "length" || m == "size" {
 					v = val{}
+				} else if !(i < end && w.ts[i].is("(")) || len(more) > 1 {
+					v = v.member([]string{"x", m}, 1, false)
 				}
 			}
 		case "!":
@@ -965,13 +995,19 @@ func (w *walker) source(parts []string, line int, called bool) (val, bool) {
 		k = kXSS | kRedirect | kCode
 	}
 	if k == 0 && w.sp.entry != nil && w.sp.entry.MatchString(name) && w.has(w.sp.entryIf) {
-		return val{from: []origin{{fn: -1, k: kPath, noObj: true, small: true, steps: []finding.Step{{Line: line, Note: clip(name, 60) + " is a name inside an archive, chosen by whoever made it"}}}}}, true
+		return val{from: []origin{{fn: -1, k: kPath, zip: true, noObj: true, small: true, steps: []finding.Step{{Line: line, Note: clip(name, 60) + " is a name inside an archive, chosen by whoever made it"}}}}}, true
 	}
 	if k == 0 {
 		return val{}, false
 	}
+	if k == kAll {
+		k &^= kOwn
+	}
 	if reOwnURL.MatchString(name) {
 		k &^= kSSRF | kRedirect
+		if w.lang == "js" && k&kSQL != 0 {
+			k |= kOwn
+		}
 	}
 	if reHeaders.MatchString(name) {
 		k &^= kXSS | kRedirect
@@ -986,17 +1022,32 @@ func (w *walker) name(parts []string, t tok, sc *scope) val {
 	if l := parts[len(parts)-1]; len(parts) > 1 && (l == "length" || l == "size") {
 		return val{}
 	}
+	if len(parts) == 2 && (w.lang != "js" || entryName[parts[0]]) { // unzip.on("entry", entry => … entry.path …)
+		if x, ok := w.source(parts, t.line, false); ok && len(x.from) == 1 && x.from[0].k == kPath {
+			return x
+		}
+	}
+	if w.called && len(parts) > 2 && request[parts[0]] { // req.path.replace(…): what is replaced is req.path
+		if _, ok := w.source(parts[:len(parts)-1], t.line, false); ok {
+			w.called = false
+			defer func() { w.called = true }()
+			return w.name(parts[:len(parts)-1], t, sc)
+		}
+	}
 	// a local variable that hides the name wins over the source pattern
 	for n := len(parts); n > 0; n-- {
 		if n == 1 && len(parts) > 1 && request[parts[0]] { // req.query.id is input, though req itself is a parameter
 			if x, ok := w.source(parts, t.line, false); ok {
 				return x
 			}
+			if x, ok := w.inst["req."+parts[1]]; ok && w.lang == "js" {
+				return x
+			}
 		}
 		if v, ok := sc.find(dotted(parts[:n])); ok {
 			if n < len(parts) {
 				if len(v.from) > 0 || n > 1 {
-					return v
+					return v.member(parts, n, w.called)
 				}
 				break
 			}
@@ -1007,10 +1058,63 @@ func (w *walker) name(parts []string, t tok, sc *scope) val {
 		return x
 	}
 	if x, ok := w.kept(parts, sc); ok {
+		return x.member(parts, 2, w.called)
+	}
+	if x, ok := w.props(parts, w.at); ok {
+		return x
+	}
+	if x, ok := w.property(parts, t.line); ok {
 		return x
 	}
 	return val{}
 }
+
+var entryName = map[string]bool{"entry": true, "header": true, "zipEntry": true, "_entry": true}
+
+// member reads a property of a value that is known by its first n names.
+func (v val) member(parts []string, n int, called bool) val {
+	if called { // text.trim(): the last name is what is done to it
+		parts = parts[:len(parts)-1]
+	}
+	if len(parts) <= n && n > 1 {
+		return v.named(parts)
+	}
+	if len(parts) <= n {
+		return v
+	}
+	if v.bad(kSel) { // text from the page has no parts, so this was an object
+		out := v
+		out.from = nil
+		for _, o := range v.from {
+			if !o.page {
+				out.from = append(out.from, o)
+			}
+		}
+		v = out
+	}
+	return v.named(parts)
+}
+
+// named remembers which property of a parameter is meant.
+func (v val) named(parts []string) val {
+	if len(v.from) == 0 || len(parts) < 2 {
+		return v
+	}
+	option := false
+	for _, p := range parts[:len(parts)-1] {
+		option = option || reOptions.MatchString(p)
+	}
+	out := v
+	out.from = append([]origin(nil), v.from...)
+	for i := range out.from {
+		if o := &out.from[i]; o.fn >= 0 {
+			o.name, o.option = parts[len(parts)-1], o.option || option
+		}
+	}
+	return out
+}
+
+var reOptions = regexp.MustCompile(`(?i)^_?(options|opts|config|settings|defaults)$`)
 
 // call works out what a call returns.
 func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth int) val {
@@ -1027,7 +1131,10 @@ func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth 
 			return x
 		}
 	}
-	if meth == "map" && len(args) > 0 && len(recv.from) > 0 {
+	if x, ok := w.readBack(parts, args, line); ok {
+		return x
+	}
+	if (meth == "map" || meth == "flatMap") && len(args) > 0 {
 		a := w.skipNL(args[0][0], args[0][1])
 		if a < args[0][1] && w.ts[a].id("async") {
 			a++
@@ -1035,6 +1142,9 @@ func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth 
 		if f := w.byPos[a]; f != nil {
 			return val{from: f.ret.from, sql: f.ret.sql, html: f.ret.html}
 		}
+	}
+	if meth == "map" && len(args) > 0 && len(recv.from) > 0 {
+		a := w.skipNL(args[0][0], args[0][1])
 		if nm, ok := w.plain(a, args[0][1]); ok {
 			if w.sp.sets[nm] == kAll {
 				return val{}
@@ -1098,12 +1208,33 @@ func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth 
 				v.host, v.slash = h, s
 			}
 		}
+		if (meth == "join" || meth == "resolve" || meth == "normalize" || meth == "Join" || meth == "Clean") && len(args) > 0 { // path.join("/", x) cannot leave "/"
+			if s := w.skipNL(args[0][0], args[0][1]); s < args[0][1] && w.ts[s].kind == lex.String && w.ts[s].text == "/" {
+				v = v.without(kPath)
+			}
+		}
 		return v
 	}
 	if w.sp.methSet[meth] && len(recv.from) > 0 {
 		v := recv
 		if (meth == "slice" || meth == "substring" || meth == "substr") && len(args) == 2 && w.number(args[1]) {
 			v = v.without(kSlow) // no longer than this
+		}
+		if v.bad(kOwn) && len(args) > 0 { // the path without its last slash, or with one slash in front
+			switch {
+			case meth == "slice" || meth == "substr" || meth == "substring":
+				if t, ok := w.alone(args[0]); ok && t.text == "0" {
+					v.turn = true
+				} else {
+					v = v.without(kOwn)
+				}
+			case meth == "replace" && len(args) == 2:
+				if p, ok := w.patternAt(args[0][0], args[0][1]); ok && strings.HasSuffix(p.re, "$") && !strings.HasPrefix(p.re, "^") {
+					v.turn = true
+				} else {
+					v = v.without(kOwn)
+				}
+			}
 		}
 		if meth == "join" || meth == "concat" {
 			v = v.inside()
@@ -1302,13 +1433,31 @@ func (w *walker) hit(v val, k kind, at tok, what string, sc *scope) {
 		if o.k&k == 0 {
 			continue
 		}
+		if k == kSel && o.part { // "#" + name stays a selector
+			continue
+		}
 		if o.fn >= 0 {
-			w.paramHit(o, k, at, what)
+			if k != kSel || o.option {
+				w.paramHit(o, k, at, what)
+			}
 			continue
 		}
 		r := rules[k]
 		if k == kSlow { // see slow
 			continue
+		}
+		if o.zip && k == kPath {
+			r.msg = "The name of a file inside an archive becomes a path. An archive can hold a name such as ../../server.js, and that file then lands outside the folder it is unpacked into."
+			r.fix = "Resolve the path and check that it still starts with the folder: turn the entry down when path.relative(folder, target) starts with \"..\"."
+		}
+		if k == kSel {
+			if r = selector; w.proj == nil || !w.proj.published(w.path) {
+				r.sev = finding.Low
+			}
+		} else if o.page {
+			if r = fromPage; w.proj != nil && w.proj.published(w.path) {
+				r.sev = finding.Medium
+			}
 		}
 		if k == kSSRF && w.browser() {
 			r.title, r.sev = "Page loads data from an address a user picks", finding.Low
@@ -1321,12 +1470,12 @@ func (w *walker) hit(v val, k kind, at tok, what string, sc *scope) {
 func (w *walker) paramHit(o origin, k kind, at tok, what string) {
 	f := w.fns[o.fn]
 	for _, s := range f.sinks {
-		if s.param == o.param && s.k == k && s.line == at.line && (s.part || !o.part) {
+		if s.param == o.param && s.k == k && s.line == at.line && s.name == o.name && (s.part || !o.part) {
 			return
 		}
 	}
 	if len(f.sinks) < 64 {
-		f.sinks = append(f.sinks, paramSink{param: o.param, k: k, line: at.line, col: at.col, what: what, steps: o.steps, part: o.part})
+		f.sinks = append(f.sinks, paramSink{param: o.param, k: k, line: at.line, col: at.col, what: what, steps: o.steps, part: o.part, name: o.name})
 		w.dirty = true
 	}
 }

@@ -22,7 +22,9 @@ const (
 	kNoSQL
 	kSlow   // hangs a pattern when it is long
 	kRegexp // becomes a pattern
-	kAll    = kSQL | kCmd | kCode | kXSS | kPath | kSSRF | kRedirect | kTmpl | kNoSQL | kSlow | kRegexp
+	kSel    // becomes a jQuery selector
+	kOwn    // begins with the path that was asked for
+	kAll    = kSQL | kCmd | kCode | kXSS | kPath | kSSRF | kRedirect | kTmpl | kNoSQL | kSlow | kRegexp | kSel | kOwn
 )
 
 type rule struct {
@@ -64,8 +66,10 @@ func Rules() []finding.Finding {
 			}
 		}
 	}
-	r := pollution
-	return append(out, finding.Finding{RuleID: r.id, Title: r.title, Message: r.msg, Fix: r.fix, Severity: r.sev, CWE: r.cwe, OWASP: r.owasp})
+	for _, r := range []rule{pollution, fromPage, selector, firstOnly, comesBack, halfBlock, crash} {
+		out = append(out, finding.Finding{RuleID: r.id, Title: r.title, Message: r.msg, Fix: r.fix, Severity: r.sev, CWE: r.cwe, OWASP: r.owasp})
+	}
+	return out
 }
 
 // sink is a call where a value does damage. names are dotted; a leading "*."
@@ -113,12 +117,12 @@ const (
 
 var specs = map[string]*spec{
 	"js": {
-		sources: regexp.MustCompile(`^(req|request|ctx|ctx\.request|ctx\.req|context\.req|c\.req|event)\.(query|body|params|headers|cookies|url|originalUrl|hostname|queryStringParameters|pathParameters|rawPath|nextUrl\.searchParams)(\.|$|\(\))|` +
+		sources: regexp.MustCompile(`^(req|request|ctx|ctx\.request|ctx\.req|context\.req|c\.req|event)\.(query|body|params|headers|cookies|url|originalUrl|path|hostname|queryStringParameters|pathParameters|rawPath|nextUrl\.searchParams)(\.|$|\(\))|` +
 			`^(req|request|ctx\.request|c\.req)\.(json|text|formData|param|get|header|queries|parseBody)\(\)|` +
 			`(^|\.)(searchParams|formData|headersList)\.(get|getAll)\(\)|^(useSearchParams|useParams)\(\)|^(params|searchParams)\.\w+$|^await\.(params|searchParams)`),
 		browser: regexp.MustCompile(`^((window|document|self|globalThis)\.)?location\.(search|hash|href)|^document\.(URL|documentURI|referrer|cookie)$|^window\.name$|^(useSearchParams|useParams)\(\)|^(this\.)?\$?route\.(query|params|hash)(\.|$)`),
 		entry:   regexp.MustCompile(`^(entry|header|zipEntry|file|item|_entry)\.(path|fileName|filename|entryName|name|linkname|relativePath)$`),
-		entryIf: `['"](unzip|unzipper|yauzl|adm-zip|tar-stream|tar|tar-fs|jszip|extract-zip|decompress[\w-]*|node-stream-zip|unzip-stream)['"]|\.entryName\b|\.linkname\b`,
+		entryIf: `\.on\(\s*['"]entry['"]|['"](unzip|unzipper|yauzl|adm-zip|tar-stream|tar|tar-fs|jszip|extract-zip|decompress[\w-]*|node-stream-zip|unzip-stream)['"]|\.entryName\b|\.linkname\b`,
 		clean:   "Number parseInt parseFloat Boolean Number.parseInt Number.parseFloat BigInt Date Math.floor Math.min Math.max Math.round Math.abs validator.toInt crypto.randomUUID hash bcrypt.hash",
 		cleanFor: map[kind]string{
 			kXSS | kPath | kSSRF | kRedirect | kCmd: "encodeURIComponent",
@@ -129,14 +133,14 @@ var specs = map[string]*spec{
 			kNoSQL:                                  "String JSON.stringify sanitize mongoSanitize",
 			kXSS | kNoSQL:                           "encodeURI",
 		},
-		pass:     "String decodeURIComponent decodeURI atob btoa JSON.parse JSON.stringify path.join path.resolve path.normalize join resolve normalize Object.assign Object.values Object.fromEntries Array.from Array.of util.format format URL Buffer.from structuredClone unescape String.raw qs.parse querystring.parse url.parse Promise.resolve Prisma.sql template ref shallowRef toRef computed reactive marked marked.parse URLSearchParams Object.entries",
+		pass:     "String decodeURIComponent decodeURI atob btoa JSON.parse JSON.stringify path.join path.resolve path.normalize join resolve normalize Object.assign Object.values Object.fromEntries Array.from Array.of util.format format URL Buffer.from structuredClone unescape String.raw qs.parse querystring.parse url.parse Promise.resolve util.inspect $.extend jQuery.extend _.extend _.assign _.defaults _.defaultsDeep _.merge angular.extend extend merge deepmerge assign Prisma.sql template ref shallowRef toRef computed reactive marked marked.parse URLSearchParams Object.entries",
 		passMeth: "trim toString toLowerCase toUpperCase replace replaceAll slice substring substr split join concat padStart padEnd normalize get getAll json text parse parseAsync safeParse validate map filter flat flatMap find pop shift at reverse sort then catch valueOf entries values keys trimStart trimEnd repeat href format flatten",
 		sinks: []sink{
 			{kSQL, "*.query *.execute *.queryObject *.queryArray", []int{0}, "", 'q'},
 			{kSQL, "*.$queryRawUnsafe *.$executeRawUnsafe *.whereRaw *.orWhereRaw *.orderByRaw *.havingRaw *.groupByRaw *.joinRaw *.selectRaw *.fromRaw Prisma.raw sql.raw sql.unsafe *.unsafe sequelize.literal Sequelize.literal", []int{0}, "", 0},
 			{kSQL, "*.raw *.prepare *.exec *.all *.run", []int{0}, "", 'q'},
 			{kCmd, "exec execSync execAsync execPromise", []int{0}, `child_process`, 0},
-			{kCmd, "child_process.exec child_process.execSync cp.exec cp.execSync childProcess.exec childProcess.execSync shell.exec shelljs.exec execa.command execaCommand execaCommandSync", []int{0}, "", 0},
+			{kCmd, "child_process.exec child_process.execSync cp.exec cp.execSync childProcess.exec childProcess.execSync shell.exec shelljs.exec execa.command execa.commandSync execa.shell execa.shellSync execaCommand execaCommandSync", []int{0}, "", 0},
 			{kCmd, "spawn spawnSync execFile execFileSync child_process.spawn child_process.spawnSync child_process.execFile cp.spawn cp.spawnSync cp.execFile", []int{0}, `child_process`, 0},
 			{kCmd, "spawn spawnSync execFile execFileSync child_process.spawn child_process.spawnSync child_process.execFile cp.spawn cp.spawnSync cp.execFile", []int{1}, `child_process`, 's'},
 			{kCode, "eval Function vm.runInNewContext vm.runInThisContext vm.runInContext vm.compileFunction", []int{0, last}, "", 0},
@@ -148,9 +152,11 @@ var specs = map[string]*spec{
 			{kXSS, "res.send response.send reply.send", []int{0}, "", 'h'},
 			{kXSS, "res.write res.end response.write response.end", []int{0}, "", 'H'},
 			{kXSS, "Response NextResponse c.html", []int{0}, `text/html|c\.html`, 'H'},
-			{kPath, "fs.readFile fs.readFileSync fs.createReadStream fs.createWriteStream fs.writeFile fs.writeFileSync fs.appendFile fs.appendFileSync fs.unlink fs.unlinkSync fs.rm fs.rmSync fs.rmdir fs.readdir fs.readdirSync fs.open fs.openSync fs.copyFile fs.mkdir fs.mkdirSync fs.outputFile fs.outputFileSync fs.link fs.symlink " +
+			{kPath, "fs.readFile fs.readFileSync fs.createReadStream fs.createWriteStream fs.writeFile fs.writeFileSync fs.appendFile fs.appendFileSync fs.unlink fs.unlinkSync fs.rm fs.rmSync fs.rmdir fs.readdir fs.readdirSync fs.open fs.openSync fs.copyFile fs.mkdir fs.mkdirSync fs.outputFile fs.outputFileSync " +
 				"fs.promises.readFile fs.promises.writeFile fs.promises.unlink fs.promises.rm fs.promises.readdir fsp.readFile fsp.writeFile fsp.unlink fsp.rm fsp.readdir fsPromises.readFile fsPromises.writeFile fsPromises.unlink Bun.file Deno.readFile Deno.readTextFile", []int{0}, "", 0},
 			{kPath, "readFile readFileSync createReadStream createWriteStream writeFile writeFileSync unlink unlinkSync rm rmSync readdir readdirSync appendFile", []int{0}, `['"](node:)?fs(/promises)?['"]`, 0},
+			{kPath, "fs.link fs.symlink fs.linkSync fs.symlinkSync fs.rename fs.renameSync", []int{0, 1}, "", 0},
+			{kPath, "fstream.Writer", []int{0}, "", 'o'},
 			{kPath, "res.sendFile res.download response.sendFile reply.sendFile", []int{0}, "", 'r'},
 			{kSSRF, "fetch axios got ky needle nodeFetch axios.get axios.post axios.put axios.patch axios.delete axios.head axios.request got.get got.post http.get http.request https.get https.request superagent.get superagent.post undici.request undici.fetch request.get request.post needle.get needle.post needle.request", []int{0}, "", 0},
 			{kRedirect, "res.redirect response.redirect reply.redirect ctx.redirect NextResponse.redirect Response.redirect c.redirect location.assign location.replace window.location.assign window.location.replace window.open", []int{0, last}, "", 0},

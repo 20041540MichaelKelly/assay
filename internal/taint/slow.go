@@ -2,6 +2,7 @@ package taint
 
 import (
 	"regexp"
+	"strings"
 
 	"github.com/20041540MichaelKelly/assay/internal/finding"
 	"github.com/20041540MichaelKelly/assay/internal/lex"
@@ -21,7 +22,7 @@ func (w *walker) findPatterns() {
 		if w.ts[i-2].kind != lex.Ident || !(w.ts[i-1].is("=") || w.ts[i-1].is(":")) {
 			continue
 		}
-		p, ok := w.patternAt(i, len(w.ts))
+		p, ok := w.patternAt(i, w.exprEnd(i, len(w.ts), true))
 		if !ok {
 			continue
 		}
@@ -56,6 +57,18 @@ func (w *walker) patternAt(i, end int) (pattern, bool) {
 			return w.written(t)
 		}
 		return pattern{}, false
+	}
+	if q := w.splitAt(i, end, "?"); len(q) == 2 && w.lang == "js" { // c ? /a/ : /b/
+		if r := w.splitAt(q[1][0], end, ":"); len(r) == 2 {
+			x, ok := w.patternAt(r[0][0], r[0][1])
+			y, ok2 := w.patternAt(r[1][0], r[1][1])
+			if ok && ok2 { // the slower one counts
+				if _, slow := redos.Check(x.re, x.flags, false); slow {
+					return x, true
+				}
+				return y, true
+			}
+		}
 	}
 	parts, n := w.chain(i, end)
 	last := parts[len(parts)-1]
@@ -198,7 +211,7 @@ func (w *walker) pollutes(f *fn) (tok, bool) {
 	if b-a < 12 || b-a > 6000 {
 		return tok{}, false
 	}
-	lists, keys, iterated := map[string]bool{}, map[string]bool{}, false
+	lists, keys := map[string]bool{}, map[string]bool{}
 	for _, p := range f.params {
 		if reKeyList.MatchString(p) {
 			lists[p] = true
@@ -262,7 +275,6 @@ func (w *walker) pollutes(f *fn) (tok, bool) {
 					}
 					if ts[q].kind == lex.Ident {
 						keys[ts[q].text] = true
-						iterated = true
 					}
 					break
 				}
@@ -275,7 +287,6 @@ func (w *walker) pollutes(f *fn) (tok, bool) {
 			if listy(from, i) {
 				if k := first(w.skipNL(i+2, b)); k != "" {
 					keys[k] = true
-					iterated = true
 				}
 			}
 		case ts[i+1].is("(") && (t.text == "forOwn" || t.text == "forIn" || t.text == "each" || t.text == "eachDeep"):
@@ -289,7 +300,6 @@ func (w *walker) pollutes(f *fn) (tok, bool) {
 						for _, r := range ps[:2] {
 							if n := w.idents(r); len(n) > 0 && reKeyName.MatchString(n[0]) {
 								keys[n[0]] = true
-								iterated = true
 							}
 						}
 					}
@@ -297,8 +307,7 @@ func (w *walker) pollutes(f *fn) (tok, bool) {
 			}
 		}
 	}
-	// a callback of the form copy(value, key)
-	for _, p := range f.params {
+	for _, p := range f.params { // copy(value, key)
 		if len(keys) == 0 && reKeyName.MatchString(p) {
 			keys[p] = true
 		}
@@ -306,45 +315,60 @@ func (w *walker) pollutes(f *fn) (tok, bool) {
 	if len(keys) == 0 {
 		return tok{}, false
 	}
-	// target[key] = value
+	// what a[key] is read into, and who is written to at a[key]
 	type write struct {
 		at    tok
 		to    string
 		empty bool
 	}
 	var writes []write
-	reads := map[string]bool{} // names that hold target[key]
-	down, again := false, false
+	from := map[string]string{}        // name → the object whose a[key] it holds
+	at := func(i int) (string, bool) { // the a of a[key] at i, its "["
+		if !ts[i].is("[") || ts[i].mate != i+2 || ts[i+1].kind != lex.Ident || !keys[ts[i+1].text] || ts[i-1].kind != lex.Ident {
+			return "", false
+		}
+		return w.before(i), true
+	}
+	down := map[string]bool{} // objects that are replaced by their own a[key]
 	for i := a + 1; i+2 < b; i++ {
-		t := ts[i]
-		if t.is("[") && ts[i+1].kind == lex.Ident && keys[ts[i+1].text] && ts[i].mate == i+2 && ts[i-1].kind == lex.Ident && i+3 <= b {
-			to := w.before(i)
-			n := w.skipNL(i+3, b)
-			if n < b && ts[n].is("=") {
+		if to, ok := at(i); ok {
+			if n := w.skipNL(i+3, b); n < b && ts[n].is("=") {
 				v := w.skipNL(n+1, b)
 				writes = append(writes, write{ts[i-1], to, v+1 < b && (ts[v].is("{") || ts[v].is("[")) && ts[v].mate == v+1})
 			}
-			// x = target[key]
-			if k := i - 1 - 2*countDots(to); k > a+1 && ts[k-1].is("=") && ts[k-2].kind == lex.Ident {
-				if ts[k-2].text == to {
-					down = true
+		}
+		if ts[i].is("=") && ts[i-1].kind == lex.Ident && !(i > a+1 && ts[i-2].is(".")) {
+			x := ts[i-1].text
+			for k, e := i+1, w.exprEnd(i+1, b, true); k < e; k++ {
+				if to, ok := at(k); ok && k > a {
+					if to == x {
+						down[x] = true
+					} else if from[x] == "" {
+						from[x] = to
+					}
+				} else if ts[k].kind == lex.Ident && from[ts[k].text] != "" && !ts[k-1].is(".") {
+					if from[ts[k].text] == x {
+						down[x] = true
+					} else if from[x] == "" {
+						from[x] = from[ts[k].text]
+					}
 				}
-				reads[ts[k-2].text] = true
 			}
 		}
 	}
 	if len(writes) == 0 {
 		return tok{}, false
 	}
+	deeper := map[string]bool{} // objects whose a[key] goes back into this function
 	for i := a; i+1 < b; i++ {
 		t := ts[i]
-		if t.kind == lex.String && (t.text == "__proto__" || t.text == "constructor" || t.text == "prototype") || t.kind == lex.Regex && regexp.MustCompile(`proto|constructor`).MatchString(t.text) {
+		if t.kind == lex.String && (t.text == "__proto__" || t.text == "constructor" || t.text == "prototype") || t.kind == lex.Regex && (strings.Contains(t.text, "proto") || strings.Contains(t.text, "constructor")) {
 			return tok{}, false
 		}
 		if t.kind != lex.Ident {
 			continue
 		}
-		if t.text == "__proto__" || ts[i+1].is("(") && reKeySafe.MatchString(t.text) {
+		if t.text == "__proto__" || ts[i+1].is("(") && reKeySafe.MatchString(t.text) || t.text == "create" && ts[i+1].is("(") && i+2 < b && ts[i+2].id("null") {
 			return tok{}, false
 		}
 		if ts[i+1].is("(") && (t.text == "hasOwnProperty" || t.text == "hasOwn" || t.text == "call" && i > 1 && ts[i-2].id("hasOwnProperty") || t.text == "has" || t.text == "hasOwnProp") { // asked of the target
@@ -358,29 +382,21 @@ func (w *walker) pollutes(f *fn) (tok, bool) {
 				}
 			}
 		}
-		if t.text == "create" && ts[i+1].is("(") && i+2 < b && ts[i+2].id("null") {
-			return tok{}, false
-		}
-		// a call that goes one level further down
-		if ts[i+1].is("(") && (t.text == f.name || len(w.byNam[t.text]) > 0) && !(i > 0 && ts[i-1].id("function")) {
-			deep := false
-			for k := i + 2; k < w.mate(i+1, b); k++ {
-				if ts[k].kind == lex.Ident && (keys[ts[k].text] && ts[k-1].is("[") || reads[ts[k].text]) {
-					deep = true
+		if ts[i+1].is("(") && w.again(t.text, f) && !(i > 0 && ts[i-1].id("function")) {
+			for _, r := range w.args(i+1, b) {
+				for k := r[0]; k < r[1]; k++ {
+					if to, ok := at(k); ok {
+						deeper[to] = true
+					} else if ts[k].kind == lex.Ident && from[ts[k].text] != "" && !ts[k-1].is(".") {
+						deeper[from[ts[k].text]] = true
+					}
 				}
 			}
-			if deep && (t.text == f.name && t.text != "" || !iterated || w.callsBack(t.text, f.name)) {
-				again = true
-			}
 		}
 	}
-	if !down && !again {
-		return tok{}, false
-	}
-	// an object made in here belongs to nobody else, unless the function walks down from it
 	best := write{}
 	for _, x := range writes {
-		if x.empty && best.to != "" || !down && w.fresh(x.to, a, b) {
+		if !down[x.to] && (!deeper[x.to] || w.fresh(x.to, a, b) || w.collects(f, x.to)) || x.empty && best.to != "" {
 			continue
 		}
 		best = x
@@ -388,13 +404,29 @@ func (w *walker) pollutes(f *fn) (tok, bool) {
 	return best.at, best.to != ""
 }
 
-func countDots(s string) (n int) {
-	for _, r := range s {
-		if r == '.' {
-			n++
+// again says whether calling name runs f once more: it is f, or it holds f, or it hands f on.
+func (w *walker) again(name string, f *fn) bool {
+	if name == f.name {
+		return name != ""
+	}
+	for _, g := range w.byNam[name] {
+		if g.a <= f.a && f.b <= g.b || w.callsBack(name, f.name) {
+			return true
 		}
 	}
-	return
+	return false
+}
+
+// collects says whether name is what a reduce() into a new object builds up.
+func (w *walker) collects(f *fn, name string) bool {
+	if len(f.params) == 0 || f.params[0] != name {
+		return false
+	}
+	p := w.prevSig(f.at)
+	for p >= 0 && (w.ts[p].id("async") || w.ts[p].id("function")) {
+		p = w.prevSig(p)
+	}
+	return p > 0 && w.ts[p].is("(") && (w.ts[p-1].id("reduce") || w.ts[p-1].id("reduceRight"))
 }
 
 // before reads the dotted name that ends right before i.

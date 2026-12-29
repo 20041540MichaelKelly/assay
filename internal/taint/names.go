@@ -17,7 +17,7 @@ var modules = map[string]string{
 	"child_process": "child_process", "mz/child_process": "child_process", "child-process-promise": "child_process", "cross-spawn": "child_process.spawn", "shell-exec": "child_process.exec",
 	"fs": "fs", "fs/promises": "fs", "fs-extra": "fs", "graceful-fs": "fs", "mz/fs": "fs", "path": "path", "path/posix": "path", "url": "url", "vm": "vm", "util": "util",
 	"http": "http", "https": "https", "http2": "http2", "node-fetch": "fetch", "cross-fetch": "fetch", "axios": "axios", "got": "got", "request": "request", "request-promise": "request", "request-promise-native": "request",
-	"needle": "needle", "superagent": "superagent", "undici": "undici", "shelljs": "shelljs", "execa": "execa", "jquery": "$",
+	"fstream": "fstream", "needle": "needle", "superagent": "superagent", "undici": "undici", "shelljs": "shelljs", "execa": "execa", "jquery": "$",
 }
 
 // expr reads a value that is a module or a part of one: require("x").y,
@@ -58,6 +58,9 @@ func (w *walker) module(i int) (string, int) {
 	if name := w.mods[ts[i].text]; name != "" {
 		return w.members(name, i+1)
 	}
+	if w.asIs[ts[i].text] {
+		return w.members(ts[i].text, i+1)
+	}
 	return "", 0
 }
 
@@ -74,14 +77,25 @@ func (w *walker) members(name string, i int) (string, int) {
 // findNames fills mods, selfs and roles for a JavaScript file.
 func (w *walker) findNames() {
 	w.mods, w.selfs, w.roles = map[string]string{}, map[string]bool{}, map[string]string{}
+	w.protos, w.serves, w.asIs = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	ts := w.ts
 	bind := func(local, name string) {
 		if local != "" && name != local {
 			w.mods[local] = name
+		} else if local != "" {
+			w.asIs[local] = true
 		}
 	}
 	for i := 0; i+1 < len(ts); i++ {
 		switch {
+		case ts[i].id("prototype") && i > 1 && ts[i-1].is("."):
+			w.protos[ts[i-2].text] = true
+		case ts[i].id("createServer") && ts[i+1].is("("):
+			for _, r := range w.args(i+1, len(ts)) {
+				if t, ok := w.alone(r); ok && t.kind == lex.Ident {
+					w.serves[t.text] = true
+				}
+			}
 		case ts[i].is("=") && i > 0:
 			if ts[i+1].id("this") && ts[i-1].kind == lex.Ident && (i+2 >= len(ts) || ts[i+2].kind == lex.Newline || ts[i+2].is(";") || ts[i+2].is(",")) {
 				if p := w.prevSig(i - 1); p < 0 || !ts[p].is(".") {
@@ -90,6 +104,14 @@ func (w *walker) findNames() {
 				continue
 			}
 			name, end := w.module(w.skipNL(i+1, len(ts)))
+			if end == 0 {
+				for k := i + 2; k+1 < len(ts) && k < i+8 && ts[k].kind != lex.Newline && !ts[k].is(";"); k++ {
+					if ts[k].is("||") || ts[k].is("??") { // opts.fs || fs
+						name, end = w.module(k + 1)
+						break
+					}
+				}
+			}
 			if end == 0 {
 				continue
 			}
@@ -251,7 +273,7 @@ func (w *walker) findClasses() {
 				continue
 			}
 			if w.ts[k].is("{") {
-				w.classes = append(w.classes, class{name: name, a: k, b: w.mate(k, len(w.ts))})
+				w.classes = append(w.classes, class{name: name, a: k, b: w.mate(k, len(w.ts)), extends: w.hasAny([2]int{i, k}, "extends")})
 				break
 			}
 			if w.ts[k].is(";") || w.ts[k].is(")") {
@@ -325,7 +347,7 @@ func (w *walker) owner(i int, f *fn) string {
 			}
 		}
 	}
-	if f.name != "" && f.name[0] >= 'A' && f.name[0] <= 'Z' {
+	if f.name != "" && (f.name[0] >= 'A' && f.name[0] <= 'Z' || w.protos[f.name]) {
 		return f.name
 	}
 	return ""
@@ -333,17 +355,22 @@ func (w *walker) owner(i int, f *fn) string {
 
 // keep remembers what a method leaves in this.name, for the other methods.
 func (w *walker) keep(owner string, vars map[string]val) {
-	if owner == "" {
-		return
-	}
 	for name, v := range vars {
-		if !strings.HasPrefix(name, "this.") || len(v.from) == 0 {
+		if len(v.from) == 0 {
+			continue
+		}
+		key := owner + "\x00" + name
+		if strings.HasPrefix(name, "req.") { // req.name, for the handlers after this one
+			if v.from[0].fn >= 0 {
+				continue
+			}
+			key = name
+		} else if owner == "" || !strings.HasPrefix(name, "this.") {
 			continue
 		}
 		if w.inst == nil {
 			w.inst = map[string]val{}
 		}
-		key := owner + "\x00" + name
 		old, had := w.inst[key]
 		now := v
 		if had {
@@ -370,7 +397,14 @@ func same(a, b val) bool {
 
 // kept finds what another method left in this.a.b.
 func (w *walker) kept(parts []string, sc *scope) (val, bool) {
-	if parts[0] != "this" || len(parts) < 2 || len(w.inst) == 0 {
+	if len(parts) < 2 || len(w.inst) == 0 {
+		return val{}, false
+	}
+	if parts[0] == "req" {
+		v, ok := w.inst["req."+parts[1]]
+		return v, ok
+	}
+	if parts[0] != "this" {
 		return val{}, false
 	}
 	if sc.owner == "" {
