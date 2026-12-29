@@ -1,25 +1,42 @@
 # Assay
 
-**Grades every push for security, A to F, and stops the ones that make things worse.**
+**Every push gets a security grade, A to F. The ones that make things worse are stopped.**
 
-*Working title. An assay office tests metal and stamps its purity on it.*
+![The playground: a push graded F, with the way the input takes drawn over two files, and a repair ready](docs/playground.jpg)
+
+*Working title. An assay office tests metal and strikes its purity into it.*
 
 ```
 Assay  grade F  39/100  FAIL
 Why: One critical problem decides it. The pass mark is C.
 
 critical  T201  SQL injection
-  at routes/users.js:10
-  code: router.get('/find', async (req, res) => res.json(await findUser(req.query.name)));
+  at routes/users.js:9
+  code: res.json(await findUser(req.query.name));
   problem: Text a user controls becomes part of an SQL statement, so they can read or change any data the query can reach.
   fix: Pass the value as a query parameter ($1, ? or a tagged template) instead of building the SQL text from it.
   trace:
-    line 10: user input enters here: req.query.name
-    line 10: passed to findUser()
-    line 10: reaches db.query() in db/users.js:13
+    line 9: user input enters here: req.query.name
+    line 9: passed to findUser()
+    db/users.js:4: reaches pool.query()
+  repair: assay fix sends the value as a query parameter instead of as part of the statement
 ```
 
 One program, no dependencies, nothing leaves your machine. It covers JavaScript and TypeScript (Vue, Svelte and Astro too), Python, Go, SQL, YAML (GitHub Actions and Kubernetes), Dockerfiles and shell.
+
+- **It checks its own answers.** A pattern is only called slow after it was fed the worst text there is for it and the steps were counted. A repair is only offered after the repaired code was graded again.
+- **It sees what a push takes away.** It works out what your project calls its own login check, and speaks up when a route loses it, or when one new route goes without.
+- **It cannot be talked down by the push itself.** Settings come from your main branch, and an ignore comment that arrives with a serious problem does not count.
+
+## Try it
+
+In a clone of this repo:
+
+```sh
+go run ./cmd/playground
+```
+
+Then open http://localhost:8080. It is the real engine, built for the browser: change the code and it is graded as you type. The page may load its own files and talk to nobody else; the browser holds it to that.
 
 ## Start
 
@@ -36,14 +53,54 @@ assay scan             # grade the whole repo
 
 Adding it to a repo that already has problems? `assay baseline` records them, and only new ones count from then on. Secrets are never put in a baseline.
 
+## Repairs
+
+`assay fix` shows the repairs it is sure of, and `assay fix --write` makes them:
+
+```
+critical  T201  SQL injection
+  at routes/users.js:9
+  in db/users.js
+      const { rows } = await pool.query(
+  -     `SELECT * FROM users WHERE name ILIKE '${name}'`);
+  +     'SELECT * FROM users WHERE name ILIKE $1', [name]);
+      return rows;
+  does: sends the value as a query parameter instead of as part of the statement.
+
+Grade F 39/100 → A 100/100
+```
+
+Each one is tried on a copy first. It is only offered when the problem is gone, nothing new came in for it, and the file still reads as a program. With `--test "npm test"` your own tests have to pass as well, or it is put back. What it cannot repair for certain it leaves to you, and says so. On GitHub, the same repairs stand in the summary of the check.
+
+## The past
+
+`assay history --format html --out history.html` grades every commit there is, and shows when each hole got in, who took it out and how long it stayed. This is OWASP NodeGoat, a project that is full of holes on purpose:
+
+![The holes that were open in NodeGoat after each commit since 2013](docs/history.jpg)
+
+## How good is it?
+
+It was tried on 219 security holes that were found in real npm packages. Half of them were kept out of sight while it was built. On that half:
+
+| | Alert on the exact line | And it goes quiet after the fix | Alerts per 1,000 lines |
+| --- | --- | --- | --- |
+| Assay | 26% | 17% | 1.1 |
+| Semgrep, its JavaScript security rules | 25% | 7% | 7.4 |
+| ESLint with two security plugins | 40% | 9% | 31.8 |
+| njsscan | 7% | 2% | 1.0 |
+
+So most holes of this kind get past it, as they get past the others. What it does better is to stay quiet: you can leave it on for every push. [How this was measured](docs/BENCHMARK.md), and how to run it yourself.
+
 ## What it looks for
 
-- **User input reaching something dangerous**, followed through variables, functions and other files: SQL, shell commands, `eval`, HTML, file paths, server-side requests, redirects, templates, NoSQL filters.
+- **User input reaching something dangerous**, followed through variables, functions and other files: SQL, shell commands, `eval`, HTML, file paths, server-side requests, redirects, templates, NoSQL filters, merges that reach the prototype of every object, and patterns that hang.
+- **The same in a package that others install**, where whatever a caller passes in may come from a stranger.
 - **Secrets**, in every commit of the push. One that was added and then deleted is still in the history.
-- **Protection being taken away**: a login check, CSRF check, rate limit, security header, row level security policy or CI scan that was there before and is not now. Adding a check somewhere else does not make up for it, and neither does swapping an admin check for a login check. Moving or renaming a protected function is fine. Also a new route with no login check when its neighbours have one.
+- **Protection being taken away**: a login check, CSRF check, rate limit, security header, row level security policy or CI scan that was there before and is not now. Adding a check somewhere else does not make up for it, and neither does swapping an admin check for a login check. Moving or renaming a protected function is fine.
+- **Cleaning that does not clean**: a tag that comes back together after it was cut out, an escape that stops at the first quote, a link filter that forgets `data:`.
 - **Risky settings**: TLS checks off, broken hashes and ciphers, unsigned JWTs, open CORS, secrets in variables that end up in the browser (`VITE_…`, `NEXT_PUBLIC_…`), script injection in GitHub Actions, workflows that run a stranger's pull request with your repo's rights, over-powered containers, and hidden characters that make code read differently from how it runs.
 
-`assay rules` lists all of them.
+`assay rules` lists all 65.
 
 ## How the grade works
 

@@ -3,7 +3,7 @@
 // packages, with the commit before each fix and the fix itself.
 //
 //	go run ./cmd/bench                     fetch the projects, grade them, print the tables
-//	go run ./cmd/bench -data DIR           keep the projects there (they take about 5 GB)
+//	go run ./cmd/bench -data DIR           keep the projects there (they take about 1 GB)
 //	go run ./cmd/bench -results FILE       score an earlier run again
 //	go run ./cmd/bench CVE-2017-16042      only this one
 //

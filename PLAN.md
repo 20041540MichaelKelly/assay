@@ -21,12 +21,14 @@ Assay does not look at packages. Customs does that.
 
 ## What makes it worth having
 
-Scanners that check changed code exist already (Semgrep, SonarQube, CodeQL, Codacy). Assay does four things aimed at pushes in particular:
+Scanners that check changed code exist already (Semgrep, SonarQube, CodeQL, Codacy). Assay does six things aimed at pushes in particular:
 
 1. **It reads every commit in the push, not just the end result.** A password added in one commit and deleted in the next is still in the history, and still leaked.
 2. **It grades what a push takes away.** Deleting a login check adds no bad code, so a scanner of new code sees nothing. Assay does.
 3. **A push cannot lower its own bar.** Settings come from the main branch, never from the push. An ignore comment that arrives with the problem it hides does not count for anything High or Critical.
 4. **No false A.** Files it cannot read are listed, and a push with nothing it can check gets "-", not an A.
+5. **It tries things out instead of guessing.** Slow patterns are run, and repairs are graded again before anybody sees them.
+6. **It learns what a project calls its own checks**, so a missing one is noticed whatever its name is.
 
 ## How the grade works
 
@@ -51,13 +53,17 @@ Low findings never cost more than 16 points together. A is 90+, B 75+, C 60+, D 
 | `internal/lex` | Tells code from comments and strings |
 | `internal/secrets` | Passwords, tokens and keys |
 | `internal/rules` | Settings and calls that are risky on their own |
-| `internal/taint` | Follows user input to where it does damage |
+| `internal/taint` | Follows user input to where it does damage, and learns what the routes of a project check |
+| `internal/redos` | Finds the worst text for a pattern, and counts the steps |
+| `internal/fix` | Writes repairs; the engine decides which ones hold up |
 | `internal/gitx` | Reads what a push contains |
 | `internal/engine` | Works out what is new, finds removed protections, applies the settings |
 | `internal/grade` | Turns findings into a grade |
 | `internal/suppress` | Ignore comments, the baseline and `.assay.json` |
 | `internal/report` | Terminal, JSON, SARIF, Markdown and GitHub annotations |
 | `cmd/assay` | The command line, the push hook and the CI entry point |
+| `cmd/playground` | The engine in a web page |
+| `cmd/bench` | Measures it on known holes; see [docs/BENCHMARK.md](docs/BENCHMARK.md) |
 
 ## How "new" is worked out
 
@@ -71,8 +77,20 @@ It then looks at unchanged files that import the changed ones. If a push turns a
 
 Imports and exports in JavaScript, TypeScript and Python, and packages in Go, are resolved from the files of the same commit. Each function is summed up once: which parameters reach something dangerous, and what comes back. A caller uses that summary, up to two files away. The result does not depend on the order files are read in, so runs are repeatable.
 
+## How a pattern is found to be slow
+
+The pattern is read into a graph. Where two ways through it can match the same text, that text is a candidate for the pump: the part that is repeated to make the worst input. Then the guess is tested. The pattern runs on a small matcher that works the way the ones in JavaScript and Python do and counts its steps, on longer and longer input. Only when the count really doubles, or grows with a power of the length, is there a finding, and it carries the input that did it.
+
+## How a repair is found
+
+For each kind of problem there are a few changes that could take it away. Each is made on a copy of the file and the copy is graded. It counts when that problem is gone, there is not more of anything else, and the file still reads as a program. For a pattern, the old and the new one have to give the same answer on 20,000 texts as well. When the damage is done in another file than the input comes in through, the repair is made there.
+
+## How a login check is learned
+
+Every route of a project is listed, with what it calls. A function that answers 401 or 403, throws, or sends people to a login page is a check, whatever it is called, and so is a function that calls one. When three in four routes make a check and a new one does not, that is a finding. So is a route that turned people away before the push and does not any more.
+
 ## What comes next
 
-1. Learn a repo's own login check, so that a missing one is noticed even in a new file.
-2. PHP and Java.
-3. Suggest the fix as a patch.
+1. PHP and Java.
+2. Reading what the shared middleware of a project covers, so that moving a check there needs no confirmation.
+3. An editor plugin that draws the way the input takes, as the playground does.
