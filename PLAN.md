@@ -77,6 +77,14 @@ It then looks at unchanged files that import the changed ones. If a push turns a
 
 Imports and exports in JavaScript, TypeScript and Python, and packages in Go, are resolved from the files of the same commit. Each function is summed up once: which parameters reach something dangerous, and what comes back. A caller uses that summary, up to two files away. The result does not depend on the order files are read in, so runs are repeatable.
 
+## Where input comes in
+
+In most frameworks it is an object: `req.body`, `request.args`, `c.Param("id")`. In others it is a plain parameter, and only its surroundings say that a stranger fills it in: a function under `"use server"`, a resolver in `Query: { … }`, a tRPC procedure with an `input`, a method with `@Body()` in front of a parameter, a listener on a socket. `internal/taint/doors.go` lists those doors. A parameter that is turned into a number at the door, by `ParseIntPipe` or `z.number()`, is left alone.
+
+## How a way to the prototype is found
+
+`target[key]` leads to the object that all others inherit from when the key is `__proto__`, and a write there changes the whole program. No single line shows that: one line takes the step and a later one writes, often after a loop, a callback or a round of recursion. So Assay works out for every variable of a file whether it can be a list of keys from outside, one such key, or an object that was reached with one, and keeps going over the file until nothing new is learned. A write with such a key to such an object is the finding, and the two steps are shown with it. Code that looks out for the dangerous names, asks an object whether the key is its own, or has just made the object itself is left alone.
+
 ## How a pattern is found to be slow
 
 The pattern is read into a graph. Where two ways through it can match the same text, that text is a candidate for the pump: the part that is repeated to make the worst input. Then the guess is tested. The pattern runs on a small matcher that works the way the ones in JavaScript and Python do and counts its steps, on longer and longer input. Only when the count really doubles, or grows with a power of the length, is there a finding, and it carries the input that did it.
@@ -88,6 +96,10 @@ For each kind of problem there are a few changes that could take it away. Each i
 ## How a login check is learned
 
 Every route of a project is listed, with what it calls. A function that answers 401 or 403, throws, or sends people to a login page is a check, whatever it is called, and so is a function that calls one. When three in four routes make a check and a new one does not, that is a finding. So is a route that turned people away before the push and does not any more.
+
+## How it stays quick
+
+Work is counted, not timed, so a file gets the same answer on every machine. A file that needs more than six million steps is given up on, and the report says so and holds the grade at B. `internal/engine/giant_test.go` has files with thousands of the same thing, one of each kind that once took minutes.
 
 ## What comes next
 

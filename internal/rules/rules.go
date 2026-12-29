@@ -420,6 +420,9 @@ var (
 	// R106
 	reJSOriginStar = regexp.MustCompile(`(?i)['"\x60]?\borigin['"\x60]?\s*:\s*['"\x60]\*['"\x60]`)
 	reJSOriginTrue = regexp.MustCompile(`(?i)['"\x60]?\borigin['"\x60]?\s*:\s*true\b`)
+	reJSOriginAny  = regexp.MustCompile(`\borigin\s*:\s*(?:async\s+)?(?:function\s*\w*\s*)?\(\s*\w+\s*,\s*\w+\s*\)\s*(?:=>)?\s*\{?\s*(?:return\s+)?\w+\(\s*null\s*,\s*true\s*\)`)
+	reGoOriginAny  = regexp.MustCompile(`\bAllowOriginFunc\s*:\s*func\([^)]*\)\s*bool\s*\{\s*return\s+true\b`)
+	reGoCreds      = regexp.MustCompile(`\bAllowCredentials\s*:\s*true\b`)
 	reACAOStar     = regexp.MustCompile(`(?i)['"\x60]access-control-allow-origin['"\x60][\]\),:=\s]{0,8}['"\x60]\*['"\x60]`)
 	rePyAllowOrig  = regexp.MustCompile(`\ballow_origins\s*=\s*\[\s*['"]\*['"]`)
 	reJSCreds      = regexp.MustCompile(`['"]?\bcredentials['"]?\s*:\s*true\b`)
@@ -440,11 +443,15 @@ var (
 	rePyDebugOn = regexp.MustCompile(`\bdebug\s*=\s*True\b`)
 
 	// R109
-	rePickle   = regexp.MustCompile(`\bpickle\.loads?\s*\(`)
+	rePickle   = regexp.MustCompile(`\b(?:(?:cloud)?pickle|dill)\.loads?\s*\(|\bjsonpickle\.decode\s*\(`)
 	reMarshal  = regexp.MustCompile(`\bmarshal\.loads\s*\(`)
 	reUnser    = regexp.MustCompile(`\.unserialize\s*\(`)
 	reYamlLoad = regexp.MustCompile(`\byaml\.load\s*\(`)
 	reSafeLdr  = regexp.MustCompile(`\bC?SafeLoader\b`)
+
+	// R127
+	reJSEntities = regexp.MustCompile(`\bnoent['"]?\s*:\s*true\b`)
+	rePyEntities = regexp.MustCompile(`\bresolve_entities\s*=\s*True\b|\bfeature_external_[gp]es\s*,\s*(?:True|1)\b`)
 
 	// R110
 	reRunKey = regexp.MustCompile(`^(\s*(?:-\s+)*)run\s*:(.*)$`)
@@ -621,14 +628,14 @@ func hitsR106(c *fileCtx) []int {
 	var wild, cred []rx
 	switch c.lang {
 	case "js":
-		wild = []rx{{"origin", reJSOriginStar}, {"origin", reJSOriginTrue}, {"access-control-allow-origin", reACAOStar}}
+		wild = []rx{{"origin", reJSOriginStar}, {"origin", reJSOriginTrue}, {"origin", reJSOriginAny}, {"access-control-allow-origin", reACAOStar}}
 		cred = []rx{{"credentials", reJSCreds}, {"access-control-allow-credentials", reACAC}}
 	case "python":
 		wild = []rx{{"allow_origins", rePyAllowOrig}}
 		cred = []rx{{"allow_credentials", rePyAllowCreds}}
 	case "go":
-		wild = []rx{{"access-control-allow-origin", reACAOStar}}
-		cred = []rx{{"access-control-allow-credentials", reACAC}}
+		wild = []rx{{"access-control-allow-origin", reACAOStar}, {"alloworiginfunc", reGoOriginAny}}
+		cred = []rx{{"access-control-allow-credentials", reACAC}, {"allowcredentials", reGoCreds}}
 	default:
 		return nil
 	}
@@ -683,7 +690,7 @@ func hitsR109(c *fileCtx) []int {
 	if c.lang != "js" && c.lang != "python" {
 		return nil
 	}
-	out := starts(c.find(c.code, rx{"pickle", rePickle}, rx{"marshal", reMarshal}, rx{"unserialize", reUnser}))
+	out := starts(c.find(c.code, rx{"pickle", rePickle}, rx{"dill", rePickle}, rx{"marshal", reMarshal}, rx{"unserialize", reUnser}))
 	if c.lang == "js" { // js-yaml's load has been safe since version 4
 		return out
 	}
@@ -976,6 +983,16 @@ var allRules = []Rule{
 		Fix:     "Use Buffer.from(x) for a text or a list, and Buffer.alloc(n) for a size.",
 		Langs:   []string{"js"}, hits: hitsR126,
 	},
+	{
+		ID: "R127", Title: "XML that can pull in other files", Severity: finding.High, CWE: "CWE-611", OWASP: "A02:2025",
+		Message: "This parser follows what a document refers to. A document from outside can name a file on the server, or an address inside your network, and get its content back.",
+		Fix:     "Leave this off: no noent in libxmljs, resolve_entities=False in lxml, or parse with defusedxml.",
+		Langs:   []string{"js", "python"}, hits: hitsR127,
+	},
+}
+
+func hitsR127(c *fileCtx) []int {
+	return starts(c.find(c.code, rx{"noent", reJSEntities}, rx{"resolve_entities", rePyEntities}, rx{"feature_external", rePyEntities}))
 }
 
 // hitsR126 finds new Buffer(x) where nothing says that x is a text or a size.

@@ -1,0 +1,578 @@
+The ways that input comes into a program, one small program for each. Assay has
+to find the hole in every one of them. The first two parts of a name are the
+framework and the way in.
+-- aiohttp/query.py --
+from aiohttp import web
+
+async def h(request):
+    os.system("ping " + request.query["h"])
+-- app/api/form-data/route.ts --
+import { exec } from "node:child_process";
+export const POST = async (request: Request) => {
+  const form = await request.formData();
+  exec("ping " + form.get("h"));
+}
+-- app/api/json/route.ts --
+import { exec } from "node:child_process";
+export async function POST(request: Request) {
+  const body = await request.json();
+  exec("ping " + body.h);
+}
+-- app/api/next-url/route.ts --
+import { exec } from "node:child_process";
+import { NextRequest } from "next/server";
+export async function GET(req: NextRequest) {
+  const h = req.nextUrl.searchParams.get("h");
+  exec("ping " + h);
+}
+-- app/api/params-later/[id]/route.ts --
+import { exec } from "node:child_process";
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  exec("ping " + id);
+}
+-- app/api/params/[id]/route.ts --
+import { exec } from "node:child_process";
+export async function GET(req: Request, { params }: { params: { id: string } }) {
+  exec("ping " + params.id);
+}
+-- app/api/url/route.ts --
+import { exec } from "node:child_process";
+export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url);
+  exec("ping " + searchParams.get("h"));
+}
+-- app/form.ts --
+"use server";
+import { exec } from "node:child_process";
+export async function ping(form: FormData) {
+  exec("ping " + form.get("h"));
+}
+-- app/inline.tsx --
+import { exec } from "node:child_process";
+export default function P() {
+  async function go(form: FormData) {
+    "use server";
+    exec("ping " + form.get("h"));
+  }
+  return <form action={go} />;
+}
+-- app/page-later/page.tsx --
+import { exec } from "node:child_process";
+export default async function Page({ searchParams }: { searchParams: Promise<{ h: string }> }) {
+  const { h } = await searchParams;
+  exec("ping " + h);
+  return <p>x</p>;
+}
+-- app/page/page.tsx --
+import { exec } from "node:child_process";
+export default async function Page({ searchParams }) {
+  exec("ping " + searchParams.h);
+  return <p>x</p>;
+}
+-- app/plain.ts --
+"use server";
+import { exec } from "node:child_process";
+export async function ping(h: string) {
+  exec("ping " + h);
+}
+-- chi/param.go --
+package main
+
+import "github.com/go-chi/chi/v5"
+
+func h(w http.ResponseWriter, r *http.Request) {
+	os.ReadFile("files/" + chi.URLParam(r, "f"))
+}
+-- django/extra.py --
+def v(request):
+    return User.objects.extra(where=["name = " + request.GET["n"]])
+-- django/html.py --
+from django.http import HttpResponse
+
+def v(request, name):
+    return HttpResponse("<h1>" + request.GET["n"] + "</h1>")
+-- django/kwargs.py --
+from django.views import View
+
+class V(View):
+    def get(self, request, *args, **kwargs):
+        cursor.execute("select * from t where a = '" + kwargs["a"] + "'")
+-- django/kwargs-self.py --
+from rest_framework.generics import ListAPIView
+
+class V(ListAPIView):
+    def get_queryset(self):
+        return User.objects.raw("select * from u where team = '%s'" % self.kwargs["team"])
+-- django/mark-safe.py --
+from django.utils.safestring import mark_safe
+
+def v(request):
+    return mark_safe("<b>" + request.GET["n"] + "</b>")
+-- django/redirect.py --
+from django.shortcuts import redirect
+
+def v(request):
+    return redirect(request.POST.get("next"))
+-- django/rest.py --
+from rest_framework.views import APIView
+
+class V(APIView):
+    def post(self, request):
+        os.system("ping " + request.data["h"])
+-- django/sql.py --
+from django.http import HttpResponse
+from django.db import connection
+
+def v(request):
+    q = request.GET.get("q")
+    with connection.cursor() as c:
+        c.execute("select * from t where a = " + q)
+    return HttpResponse("x")
+-- django/view.py --
+from django.views import View
+
+class V(View):
+    def get(self, request):
+        os.system("ping " + request.GET["h"])
+-- echo/file.go --
+package main
+
+import "github.com/labstack/echo/v4"
+
+func h(c echo.Context) error {
+	return c.File("files/" + c.Param("f"))
+}
+-- echo/html.go --
+package main
+
+import "github.com/labstack/echo/v4"
+
+func h(c echo.Context) error {
+	return c.HTML(200, "<h1>"+c.QueryParam("n")+"</h1>")
+}
+-- express/router.js --
+const { exec } = require("child_process");
+router.route("/x").get((req, res) => {
+  exec("ping " + req.query.h);
+});
+-- express/typed.ts --
+import { exec } from "node:child_process";
+export const go: RequestHandler = async (req, res) => {
+  const h = String(req.query.h ?? "");
+  exec("ping " + h);
+};
+-- express/wrapped.js --
+const { exec } = require("child_process");
+exports.go = asyncHandler(async (req, res) => {
+  const { body: { h } } = req;
+  exec("ping " + h);
+});
+-- fastapi/default.py --
+from fastapi import FastAPI, Query
+app = FastAPI()
+
+@app.get("/x")
+async def x(q: str = Query(...)):
+    await db.fetch_all(f"select * from t where a = {q}")
+-- fastapi/model.py --
+from fastapi import FastAPI
+from pydantic import BaseModel
+app = FastAPI()
+
+class In(BaseModel):
+    h: str
+
+@app.post("/x")
+async def x(b: In):
+    os.system("ping " + b.h)
+-- fastapi/path.py --
+from fastapi import APIRouter
+router = APIRouter()
+
+@router.get("/f/{name:path}")
+async def x(name: str):
+    return FileResponse("files/" + name)
+-- fastapi/query.py --
+from fastapi import FastAPI
+app = FastAPI()
+
+@app.get("/x")
+def x(h: str):
+    os.system("ping " + h)
+-- fastapi/request.py --
+from fastapi import FastAPI, Request
+app = FastAPI()
+
+@app.post("/x")
+async def x(request: Request):
+    d = await request.json()
+    os.system("ping " + d["h"])
+-- fastapi/upload.py --
+from fastapi import FastAPI, UploadFile
+app = FastAPI()
+
+@app.post("/x")
+async def x(file: UploadFile):
+    with open("up/" + file.filename, "wb") as f:
+        f.write(await file.read())
+-- fastify/get.js --
+const { exec } = require("child_process");
+fastify.get("/x", async (request, reply) => {
+  exec("ping " + request.query.h);
+});
+-- fastify/route.js --
+const { exec } = require("child_process");
+fastify.route({ method: "GET", url: "/x", handler: async (request, reply) => {
+  const { h } = request.params;
+  exec("ping " + h);
+} });
+-- fiber/query.go --
+package main
+
+import "github.com/gofiber/fiber/v2"
+
+func h(c *fiber.Ctx) error {
+	exec.Command("sh", "-c", "ping "+c.Query("h")).Run()
+	return nil
+}
+-- firebase/call-v1.js --
+const functions = require("firebase-functions");
+const { exec } = require("child_process");
+exports.x = functions.https.onCall((data, context) => {
+  exec("ping " + data.h);
+});
+-- firebase/call-v2.js --
+const { onCall } = require("firebase-functions/v2/https");
+const { exec } = require("child_process");
+exports.x = onCall((request) => {
+  exec("ping " + request.data.h);
+});
+-- firebase/call-v2-parts.js --
+const { onCall } = require("firebase-functions/v2/https");
+const { exec } = require("child_process");
+exports.x = onCall({ region: "europe-west1" }, async ({ data, auth }) => {
+  exec("ping " + data.h);
+});
+-- firebase/request.js --
+const functions = require("firebase-functions");
+const { exec } = require("child_process");
+exports.x = functions.https.onRequest((req, res) => {
+  exec("ping " + req.query.h);
+});
+-- flask/args.py --
+import os, subprocess
+from flask import Flask, request
+app = Flask(__name__)
+
+@app.route('/x')
+def x():
+    h, p = request.args["h"], request.args["p"]
+    os.system("ping " + h)
+-- flask/json.py --
+import os, subprocess
+from flask import Flask, request
+app = Flask(__name__)
+
+@app.route('/x')
+def x():
+    data = request.json
+    os.system("ping " + data.get("h"))
+-- flask/list.py --
+import os, subprocess
+from flask import Flask, request
+app = Flask(__name__)
+
+@app.route('/x')
+def x():
+    cmd = "ping "
+    for h in request.args.getlist("h"):
+        cmd += h
+    os.system(cmd)
+-- flask/values.py --
+import os, subprocess
+from flask import Flask, request
+app = Flask(__name__)
+
+@app.route('/x')
+def x():
+    h = request.values["h"]
+    os.system("""ping \\
+""" + h)
+-- gin/file.go --
+package main
+
+import "github.com/gin-gonic/gin"
+
+func h(c *gin.Context) {
+	c.File("files/" + c.Param("f"))
+}
+-- gin/json.go --
+package main
+
+import "github.com/gin-gonic/gin"
+
+func h(c *gin.Context) {
+	var in In
+	c.ShouldBindJSON(&in)
+	db.Where("name = " + in.Name).Find(&x)
+}
+-- gin/redirect.go --
+package main
+
+import "github.com/gin-gonic/gin"
+
+func h(c *gin.Context) {
+	c.Redirect(302, c.Query("next"))
+}
+-- gin/sql.go --
+package main
+
+import "github.com/gin-gonic/gin"
+
+func h(c *gin.Context) {
+	db.Raw("SELECT * FROM t WHERE a = " + c.Query("a")).Scan(&x)
+}
+-- gorilla/vars.go --
+package main
+
+import "github.com/gorilla/mux"
+
+func h(w http.ResponseWriter, r *http.Request) {
+	v := mux.Vars(r)
+	os.ReadFile("files/" + v["f"])
+}
+-- graphql/mutation.ts --
+import { exec } from "node:child_process";
+const resolvers = {
+  Mutation: {
+    ping: async (_, { h }) => { exec("ping " + h); },
+  },
+};
+-- graphql/query.ts --
+import { exec } from "node:child_process";
+const resolvers = {
+  Query: {
+    ping: (parent, args, ctx) => exec("ping " + args.h),
+  },
+};
+-- hapi/route.js --
+const { exec } = require("child_process");
+server.route({ method: "GET", path: "/x", handler: (request, h) => {
+  exec("ping " + request.query.host);
+} });
+-- hono/json.ts --
+import { exec } from "node:child_process";
+app.post("/x", async (c) => {
+  const { h } = await c.req.json();
+  exec("ping " + h);
+});
+-- hono/query.ts --
+import { exec } from "node:child_process";
+app.get("/x", (c) => {
+  const h = c.req.query("h");
+  exec("ping " + h);
+});
+-- koa/body.js --
+const { exec } = require("child_process");
+router.post("/x", async (ctx) => {
+  const { h } = ctx.request.body;
+  exec("ping " + h);
+});
+-- koa/params.js --
+const { exec } = require("child_process");
+app.use(async ctx => {
+  exec("ping " + ctx.params.h);
+});
+-- koa/query.js --
+const { exec } = require("child_process");
+router.get("/x", async (ctx) => {
+  exec("ping " + ctx.query.h);
+});
+-- lambda/body.js --
+const { exec } = require("child_process");
+exports.handler = async (event) => {
+  const body = JSON.parse(event.body);
+  exec("ping " + body.h);
+};
+-- lambda/query.js --
+const { exec } = require("child_process");
+exports.handler = async (event) => {
+  exec("ping " + event.queryStringParameters.h);
+};
+-- nest/body.ts --
+import { exec } from "node:child_process";
+@Controller("x")
+export class C {
+  @Post()
+  async go(@Body() body: PingDto) {
+    exec("ping " + body.h);
+  }
+}
+-- nest/params.ts --
+import { exec } from "node:child_process";
+@Controller("x")
+export class C {
+  constructor(private s: PingService) {}
+  @Get(":h")
+  go(@Param() params: any) {
+    exec("ping " + params.h);
+  }
+}
+-- nest/query.ts --
+import { exec } from "node:child_process";
+@Controller("x")
+export class C {
+  @Get()
+  go(@Query("h") h: string) {
+    exec("ping " + h);
+  }
+}
+-- net-http/form.go --
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+var db *sql.DB
+
+type In struct{ Host string }
+
+func main() {
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		exec.Command("sh", "-c", "ping "+r.FormValue("h")).Run()
+	})
+}
+-- net-http/json.go --
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+var db *sql.DB
+
+type In struct{ Host string }
+
+func h(w http.ResponseWriter, r *http.Request) {
+	var in In
+	json.NewDecoder(r.Body).Decode(&in)
+	exec.Command("sh", "-c", "ping "+in.Host).Run()
+}
+-- net-http/query.go --
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+var db *sql.DB
+
+type In struct{ Host string }
+
+func h(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	h := q.Get("h")
+	exec.Command("sh", "-c", "ping "+h).Run()
+}
+-- pages/api/plain.ts --
+import { exec } from "node:child_process";
+export default function handler(req, res) {
+  exec("ping " + req.query.h);
+  res.end();
+}
+-- pages/api/post.ts --
+import { exec } from "node:child_process";
+export default async function handler(req, res) {
+  if (req.method === "POST") {
+    const { h } = JSON.parse(req.body);
+    exec(`ping ${h}`);
+  }
+}
+-- pages/api/typed.ts --
+import { exec } from "node:child_process";
+import type { NextApiRequest, NextApiResponse } from "next";
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  const { h } = req.query;
+  exec(`ping ${h}`);
+}
+-- remix/loader.tsx --
+import { exec } from "node:child_process";
+export async function loader({ request }: LoaderFunctionArgs) {
+  const url = new URL(request.url);
+  exec("ping " + url.searchParams.get("h"));
+}
+-- socket.io/arrow.js --
+const { exec } = require("child_process");
+io.on("connection", (socket) => {
+  socket.on("ping", h => exec("ping " + h));
+});
+-- socket.io/on.js --
+const { exec } = require("child_process");
+io.on("connection", (socket) => {
+  socket.on("ping", (h) => { exec("ping " + h); });
+});
+-- svelte/+page.server.ts --
+import { exec } from "node:child_process";
+export const actions = {
+  default: async ({ request }) => {
+    const d = await request.formData();
+    exec("ping " + d.get("h"));
+  },
+};
+-- svelte/+server.ts --
+import { exec } from "node:child_process";
+export async function GET({ url }) {
+  exec("ping " + url.searchParams.get("h"));
+}
+-- tornado/argument.py --
+import tornado.web
+
+class H(tornado.web.RequestHandler):
+    def get(self):
+        os.system("ping " + self.get_argument("h"))
+-- trpc/opts.ts --
+import { exec } from "node:child_process";
+export const r = router({
+  ping: publicProcedure.input(z.object({ h: z.string() })).query(async opts => {
+    exec("ping " + opts.input.h);
+  }),
+});
+-- trpc/router.ts --
+import { exec } from "node:child_process";
+export const r = router({
+  ping: publicProcedure.input(z.object({ h: z.string() })).mutation(async ({ input }) => {
+    exec("ping " + input.h);
+  }),
+});
+-- worker/fetch.js --
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    return new Response("<h1>" + url.searchParams.get("n") + "</h1>", { headers: { "content-type": "text/html" } });
+  },
+};
+-- ws/message.js --
+const { exec } = require("child_process");
+wss.on("connection", (ws) => {
+  ws.on("message", (data) => { exec("ping " + data); });
+});

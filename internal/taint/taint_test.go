@@ -199,7 +199,7 @@ func TestGo(t *testing.T) {
 		{"map ok", "a.go", h("\tc := r.FormValue(\"c\")\n\tif _, ok := allowed[c]; !ok {\n\t\treturn\n\t}\n\tdb.Query(\"SELECT * FROM u ORDER BY \" + c)"), ""},
 		{"slices", "a.go", h("\tc := r.FormValue(\"c\")\n\tif !slices.Contains(cols, c) {\n\t\treturn\n\t}\n\tdb.Query(\"SELECT * FROM u ORDER BY \" + c)"), ""},
 		{"through method", "a.go", "package a\n\nfunc (s *Store) find(ctx context.Context, name string) error {\n\t_, err := s.db.ExecContext(ctx, \"DELETE FROM u WHERE n='\"+name+\"'\")\n\treturn err\n}\n\n" + h("\ts.find(r.Context(), r.FormValue(\"n\"))")[11:], "T201"},
-		{"gin", "a.go", "package a\n\nimport \"github.com/gin-gonic/gin\"\n\nfunc h(c *gin.Context) {\n\tid := c.Param(\"id\")\n\tdb.Raw(\"SELECT * FROM u WHERE id = \" + id)\n}\n", ""},
+		{"gin", "a.go", "package a\n\nimport \"github.com/gin-gonic/gin\"\n\nfunc h(c *gin.Context) {\n\tid := c.Param(\"id\")\n\tdb.Raw(\"SELECT * FROM u WHERE id = \" + id)\n}\n", "T201"},
 		{"gin exec", "a.go", "package a\n\nimport \"github.com/gin-gonic/gin\"\n\nfunc h(c *gin.Context) {\n\tid := c.Param(\"id\")\n\tdb.Exec(\"DELETE FROM u WHERE id = \" + id)\n}\n", "T201"},
 		{"not gin", "a.go", "package a\n\nfunc h(c *Client) {\n\tid := c.Query(\"id\")\n\tdb.Exec(\"DELETE FROM u WHERE id = \" + id)\n}\n", ""},
 	})

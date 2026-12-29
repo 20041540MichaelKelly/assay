@@ -14,18 +14,22 @@ var ownPath = rule{"T207", "Open redirect", "This sends people to the path that 
 
 // headers looks for a Location header, and for redirects to the page's own path.
 func (w *walker) headers(parts []string, open, end int, sc *scope) {
-	if w.lang != "js" {
+	if w.lang == "python" {
 		return
 	}
 	meth := parts[len(parts)-1]
 	args := w.args(open, end)
 	at := w.ts[open-1]
 	switch meth {
-	case "setHeader", "set", "header", "append":
+	case "setHeader", "set", "header", "append", "Set", "Header":
 		if len(args) != 2 || len(parts) < 2 {
 			return
 		}
-		if n, ok := w.alone(args[0]); ok && n.kind == lex.String && strings.EqualFold(n.text, "location") {
+		n, ok := w.alone(args[0])
+		if ok && n.kind == lex.String && strings.EqualFold(n.text, "access-control-allow-origin") && w.has(withCookies) {
+			w.hit(w.eval(args[1][0], args[1][1], sc, 0), kOrigin, at, "the Access-Control-Allow-Origin header", sc)
+		}
+		if ok && n.kind == lex.String && strings.EqualFold(n.text, "location") {
 			v := w.eval(args[1][0], args[1][1], sc, 0)
 			w.hit(v, kRedirect, at, "the Location header", sc)
 			w.turned(v, at, "the Location header")
@@ -46,6 +50,9 @@ func (w *walker) headers(parts []string, open, end int, sc *scope) {
 		}
 	}
 }
+
+// withCookies matches a file that lets other websites send the visitor's cookies along.
+const withCookies = `(?i)access-control-allow-credentials|\bcredentials['"]?\s*:\s*true|allow_?credentials`
 
 // turned reports a redirect to the address that was asked for, with a slash more or less.
 func (w *walker) turned(v val, at tok, what string) {

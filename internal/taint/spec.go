@@ -26,7 +26,8 @@ const (
 	kOwn    // begins with the path that was asked for
 	kHang   // hangs a pattern even when it is short; a limit on its length does not help
 	kWhole  // everything that was sent, with whatever fields the sender likes; not part of kAll
-	kAll    = kSQL | kCmd | kCode | kXSS | kPath | kSSRF | kRedirect | kTmpl | kNoSQL | kSlow | kRegexp | kSel | kOwn | kHang
+	kOrigin // is told to the browser as a website that may read the answer
+	kAll    = kSQL | kCmd | kCode | kXSS | kPath | kSSRF | kRedirect | kTmpl | kNoSQL | kSlow | kRegexp | kSel | kOwn | kHang | kOrigin
 )
 
 type rule struct {
@@ -56,6 +57,8 @@ var rules = map[kind]rule{
 	kSlow: {"T210", "Slow pattern on user input", "", "Turn down long input before the pattern sees it, or rewrite the pattern so that only one part can match each piece of text.", "CWE-1333", "A06:2025", finding.High},
 	kWhole: {"T214", "Everything the request sends is saved", "All fields of the request go into the database, also the ones that your form does not have. Anyone can add isAdmin, a price or someone else's id.",
 		"Pick the fields that may be set, { name: body.name }, or check the body against a schema that drops all others.", "CWE-915", "A08:2025", finding.Medium},
+	kOrigin: {"T215", "Every website may read the answers", "The answer says that whatever site asked may read it, with the cookies of the visitor. So any page that somebody opens can fetch their data from here.",
+		"Give the origin back only when it is on a list of your own: if (allowed.includes(origin)).", "CWE-942", "A02:2025", finding.High},
 	kRegexp: {"T211", "Pattern built from user input", "Text a user controls becomes a regular expression. Some patterns take forever, so one request can hang the server.",
 		"Escape it first (RegExp.escape, escape-string-regexp, re.escape), or compare plain text.", "CWE-1333", "A05:2025", finding.Medium},
 }
@@ -70,7 +73,7 @@ func Rules() []finding.Finding {
 			}
 		}
 	}
-	for _, r := range []rule{pollution, rules[kWhole], fromPage, selector, firstOnly, comesBack, halfBlock, crash, openRoute} {
+	for _, r := range []rule{pollution, rules[kWhole], rules[kOrigin], fromPage, selector, firstOnly, comesBack, halfBlock, crash, openRoute} {
 		out = append(out, finding.Finding{RuleID: r.id, Title: r.title, Message: r.msg, Fix: r.fix, Severity: r.sev, CWE: r.cwe, OWASP: r.owasp})
 	}
 	return out
@@ -143,9 +146,11 @@ var specs = map[string]*spec{
 			{kSQL, "*.query *.execute *.queryObject *.queryArray", []int{0}, "", 'q'},
 			{kSQL, "*.$queryRawUnsafe *.$executeRawUnsafe *.whereRaw *.orWhereRaw *.orderByRaw *.havingRaw *.groupByRaw *.joinRaw *.selectRaw *.fromRaw Prisma.raw sql.raw sql.unsafe *.unsafe sequelize.literal Sequelize.literal", []int{0}, "", 0},
 			{kSQL, "*.raw *.prepare *.exec *.all *.run", []int{0}, "", 'q'},
+			{kSQL, "*.get *.each", []int{0}, `(?i)sqlite`, 't'},
+			{kSQL, "*.where *.andWhere *.orWhere *.having *.andHaving *.orHaving *.orderBy *.addOrderBy", []int{0}, `typeorm|createQueryBuilder`, 't'},
 			{kCmd, "exec execSync execAsync execPromise", []int{0}, `child_process|shelljs/global`, 0},
-			{kCmd, "child_process.exec child_process.execSync cp.exec cp.execSync childProcess.exec childProcess.execSync shell.exec shelljs.exec execa.command execa.commandSync execa.shell execa.shellSync execaCommand execaCommandSync", []int{0}, "", 0},
-			{kCmd, "spawn spawnSync execFile execFileSync child_process.spawn child_process.spawnSync child_process.execFile cp.spawn cp.spawnSync cp.execFile", []int{0}, `child_process`, 0},
+			{kCmd, "child_process.exec child_process.execSync cp.exec cp.execSync childProcess.exec childProcess.execSync shell.exec shelljs.exec execa.command execa.commandSync execa.shell execa.shellSync execaCommand execaCommandSync execa.execaCommand execa.execaCommandSync", []int{0}, "", 0},
+			{kCmd, "spawn spawnSync execFile execFileSync fork child_process.spawn child_process.spawnSync child_process.execFile child_process.fork cp.spawn cp.spawnSync cp.execFile cp.fork", []int{0}, `child_process`, 0},
 			{kCmd, "spawn spawnSync execFile execFileSync child_process.spawn child_process.spawnSync child_process.execFile cp.spawn cp.spawnSync cp.execFile", []int{1}, `child_process`, 's'},
 			{kCode, "Function", []int{0, last}, "", 0},
 			{kCode, "eval global.eval globalThis.eval window.eval root.eval vm.runInNewContext vm.runInThisContext vm.runInContext vm.compileFunction vm.Script", []int{0}, "", 0},
@@ -162,6 +167,8 @@ var specs = map[string]*spec{
 			{kXSS, "Response NextResponse c.html", []int{0}, `text/html|c\.html`, 'H'},
 			{kPath, "fs.readFile fs.readFileSync fs.createReadStream fs.createWriteStream fs.writeFile fs.writeFileSync fs.appendFile fs.appendFileSync fs.unlink fs.unlinkSync fs.rm fs.rmSync fs.rmdir fs.readdir fs.readdirSync fs.open fs.openSync fs.copyFile fs.mkdir fs.mkdirSync fs.outputFile fs.outputFileSync " +
 				"fs.promises.readFile fs.promises.writeFile fs.promises.unlink fs.promises.rm fs.promises.readdir fsp.readFile fsp.writeFile fsp.unlink fsp.rm fsp.readdir fsPromises.readFile fsPromises.writeFile fsPromises.unlink Bun.file Deno.readFile Deno.readTextFile", []int{0}, "", 0},
+			{kPath, "fs.remove fs.removeSync fs.move fs.moveSync fs.copy fs.copySync fs.cp fs.cpSync fs.emptyDir fs.emptyDirSync fs.ensureDir fs.ensureDirSync fs.ensureFile fs.readJson fs.readJsonSync fs.readJSON fs.writeJson fs.writeJsonSync fs.writeJSON fs.outputJson fs.truncate fs.chmod " +
+				"fs.promises.open fs.promises.mkdir fs.promises.rmdir fs.promises.cp fs.promises.copyFile fs.promises.appendFile fs.promises.rename fsp.mkdir fsp.rmdir fsp.copyFile fsp.appendFile fsp.rename fsp.open fsPromises.mkdir fsPromises.copyFile fsPromises.appendFile Deno.writeFile Deno.writeTextFile Deno.remove Deno.open", []int{0}, "", 0},
 			{kPath, "readFile readFileSync createReadStream createWriteStream writeFile writeFileSync unlink unlinkSync rm rmSync readdir readdirSync appendFile", []int{0}, `['"](node:)?fs(/promises)?['"]`, 0},
 			{kPath, "fs.link fs.symlink fs.linkSync fs.symlinkSync fs.rename fs.renameSync", []int{0, 1}, "", 0},
 			{kPath, "fs.stat fs.statSync fs.lstat fs.lstatSync fs.exists fs.existsSync fs.access fs.accessSync fs.realpath fs.realpathSync fs.promises.stat fs.promises.access", []int{0}, "", 'l'},
@@ -169,7 +176,9 @@ var specs = map[string]*spec{
 			{kPath, "res.render response.render", []int{0}, "", 0},
 			{kTmpl, "res.render response.render", []int{1}, "", 'v'},
 			{kPath, "res.sendFile res.download response.sendFile reply.sendFile", []int{0}, "", 'r'},
-			{kSSRF, "fetch axios got ky needle nodeFetch axios.get axios.post axios.put axios.patch axios.delete axios.head axios.request got.get got.post http.get http.request https.get https.request superagent.get superagent.post undici.request undici.fetch request.get request.post needle.get needle.post needle.request", []int{0}, "", 0},
+			{kSSRF, "fetch axios got ky needle nodeFetch axios.get axios.post axios.put axios.patch axios.delete axios.head axios.request got.get got.post http.get http.request https.get https.request superagent.get superagent.post undici.request undici.fetch request.get request.post needle.get needle.post needle.request axios.create ky.get ky.post ky.put ky.patch ky.delete", []int{0}, "", 0},
+			{kSSRF, "*.goto", []int{0}, `puppeteer|playwright`, 0},
+			{kSSRF, "net.connect net.createConnection tls.connect", []int{1}, "", 0},
 			{kRedirect, "res.redirect response.redirect reply.redirect ctx.redirect NextResponse.redirect Response.redirect c.redirect location.assign location.replace window.location.assign window.location.replace window.open", []int{0, last}, "", 0},
 			{kRedirect, "redirect permanentRedirect", []int{0}, `next/navigation|@remix-run|react-router|sveltejs`, 0},
 			{kTmpl, "ejs.render pug.render pug.compile Handlebars.compile handlebars.compile nunjucks.renderString _.template Mustache.render mustache.render doT.template", []int{0}, "", 0},
@@ -184,7 +193,7 @@ var specs = map[string]*spec{
 		assign: map[string]kind{"innerHTML": kXSS, "outerHTML": kXSS, "srcdoc": kXSS, "location": kRedirect, "location.href": kRedirect},
 	},
 	"python": {
-		sources: regexp.MustCompile(`^(self\.)?(flask\.)?request\.(args|form|json|values|data|headers|cookies|files|view_args|query_string|path|url|full_path|GET|POST|COOKIES|META|body|query_params|path_params|query|match_info|rel_url)(\.|$|\(\))|^(self\.)?(flask\.)?request\.(get_json|get_data|json|body|form|post|text)\(\)|^self\.get_(query_|body_)?arguments?\(\)`),
+		sources: regexp.MustCompile(`^(self\.)?(flask\.)?request\.(args|form|json|values|data|headers|cookies|files|view_args|query_string|path|url|full_path|GET|POST|COOKIES|META|body|query_params|path_params|query|match_info|rel_url)(\.|$|\(\))|^(self\.)?(flask\.)?request\.(get_json|get_data|json|body|form|post|text)\(\)|^self\.get_(query_|body_)?arguments?\(\)|^self\.kwargs(\.|$)`),
 		entry:   regexp.MustCompile(`^(member|info|zinfo|zip_info|tarinfo|entry|m|zi|ti)\.(name|filename|linkname)$`),
 		entryIf: `\b(zipfile|tarfile)\b`,
 		clean:   "int float bool len uuid.UUID UUID Decimal ord datetime.strptime date.fromisoformat datetime.fromisoformat hash isinstance generate_password_hash",
@@ -202,23 +211,30 @@ var specs = map[string]*spec{
 			{kSQL, "*.execute *.executemany *.executescript *.fetch *.fetchrow *.fetchval *.fetch_all *.fetch_one *.read_sql", []int{0}, "", 'q'},
 			{kSQL, "*.raw *.extra RawSQL", []int{0}, "", 'q'},
 			{kSQL, "*.extra", []int{0, 1, 2}, `objects\.`, 0},
-			{kSQL, "text sa.text sqlalchemy.text", []int{0}, `sqlalchemy`, 'q'},
+			{kSQL, "*.execute_sql *.mogrify", []int{0}, "", 0},
+			{kSQL, "text sa.text sqlalchemy.text", []int{0}, `\bsa\.text|sqlalchemy\.text|(?s)from sqlalchemy[\w.]* import (\([^)]*|[^\n(]*)\btext\b`, 0},
 			{kCmd, "os.system os.popen subprocess.getoutput subprocess.getstatusoutput commands.getoutput asyncio.create_subprocess_shell", []int{0}, "", 0},
 			{kCmd, "subprocess.run subprocess.call subprocess.check_call subprocess.check_output subprocess.Popen Popen run check_output check_call", []int{0}, `subprocess`, 's'},
 			{kCode, "eval exec compile __import__ importlib.import_module", []int{0}, "", 0},
+			{kCmd, "*.exec_command", []int{0}, `paramiko|asyncssh`, 0},
+			{kNoSQL, "*.find_one *.find *.find_one_and_update *.find_one_and_delete *.update_one *.update_many *.delete_one *.delete_many *.count_documents *.aggregate", []int{0}, `(?i)pymongo|mongo|motor`, 'O'},
 			{kXSS, "Markup mark_safe markupsafe.Markup format_html SafeString", []int{0}, "", 0},
 			{kXSS, "HttpResponse HTMLResponse make_response Response", []int{0}, "", 'h'},
 			{kRegexp, "re.compile re.match re.search re.fullmatch re.findall re.finditer re.sub re.subn re.split", []int{0}, "", 0},
 			{kPath, "*.save", []int{0}, `request\.files|UploadFile`, 0},
 			{kSSRF, "session.get session.post session.put session.delete session.head session.patch s.get s.post sess.get client.get client.post client.put client.delete client.patch self.session.get self.session.post self.client.get self.client.post", []int{0}, `requests\.Session\(|httpx\.(Async)?Client\(|aiohttp\.ClientSession\(`, 0},
 			{kSSRF, "session.request client.request self.session.request", []int{1}, `requests\.Session\(|httpx\.(Async)?Client\(|aiohttp\.ClientSession\(`, 0},
-			{kPath, "open io.open send_file FileResponse os.remove os.unlink os.rmdir os.listdir shutil.rmtree shutil.copy shutil.copyfile shutil.move codecs.open aiofiles.open os.makedirs", []int{0}, "", 0},
+			{kPath, "open io.open send_file FileResponse os.remove os.unlink os.rmdir os.listdir shutil.rmtree shutil.copy shutil.copyfile shutil.move codecs.open aiofiles.open os.makedirs os.mkdir os.walk os.scandir glob.glob glob.iglob zipfile.ZipFile tarfile.open shutil.copytree shutil.copy2 Image.open pd.read_csv", []int{0}, "", 0},
+			{kPath, "os.rename os.replace os.symlink os.link", []int{0, 1}, "", 0},
+			{kSSRF, "*.goto", []int{0}, `playwright|pyppeteer`, 0},
+			{kSSRF, "http.request pool.request", []int{1}, `urllib3`, 0},
 			{kSSRF, "requests.get requests.post requests.put requests.patch requests.delete requests.head httpx.get httpx.post httpx.put httpx.delete httpx.stream urllib.request.urlopen urlopen urllib.request.Request urllib.request.urlretrieve", []int{0}, "", 0},
 			{kSSRF, "requests.request httpx.request", []int{1}, "", 0},
 			{kRedirect, "redirect flask.redirect RedirectResponse HttpResponseRedirect HttpResponsePermanentRedirect", []int{0}, "", 0},
 			{kTmpl, "render_template_string flask.render_template_string", []int{0}, "", 0},
-			{kTmpl, "Template jinja2.Template *.from_string", []int{0}, `jinja2`, 0},
+			{kTmpl, "Template jinja2.Template *.from_string", []int{0}, `jinja2|\bmako\b`, 0},
 		},
+		assign: map[string]kind{"Location": kRedirect, "location": kRedirect, "Access-Control-Allow-Origin": kOrigin},
 	},
 	"go": {
 		sources: regexp.MustCompile(`^(r|req|request|c\.Request|ctx\.Request|c\.Request\(\))\.(URL\.Query\(\)|URL\.Path|URL\.RawQuery|URL\.RawPath|URL\.String\(\)|RequestURI|FormValue\(\)|PostFormValue\(\)|Form|PostForm|MultipartForm|Header\.Get\(\)|Header|PathValue\(\)|Cookie\(\)|Body|Referer\(\)|UserAgent\(\)|Host)(\.|$)|` +
@@ -240,19 +256,25 @@ var specs = map[string]*spec{
 			{kSQL, "*.QueryContext *.QueryRowContext *.ExecContext *.PrepareContext *.Get *.Select", []int{1}, "", 'q'},
 			{kSQL, "*.Query *.QueryRow *.Exec", []int{1}, "", 'c'}, // pgx: the context comes first
 			{kSQL, "*.SelectContext *.GetContext", []int{2}, "", 'q'},
+			{kSQL, "*.NewRaw *.NamedExec *.NamedQuery", []int{0}, "", 'q'},
+			{kSQL, "*.NamedExecContext *.NamedQueryContext", []int{1}, "", 'q'},
 			{kSQL, "*.Raw *.Where *.Order *.Having", []int{0}, `gorm|sqlx|bun|ent`, 'q'},
-			{kCmd, "exec.Command", []int{0}, "", 0},
+			{kSQL, "*.Where *.Having *.OrderBy *.GroupBy *.Join *.LeftJoin", []int{0}, `squirrel`, 0},
+			{kSQL, "db.Raw db.Where db.Order db.Having db.Joins db.Group DB.Raw DB.Where DB.Order DB.Having DB.Joins DB.Group tx.Raw tx.Where tx.Order tx.Having *.db.Raw *.db.Where *.db.Order *.db.Having *.db.Joins *.db.Group *.DB.Raw *.DB.Where *.DB.Order *.DB.Having *.DB.Joins *.DB.Group", []int{0}, "", 'q'},
+			{kCmd, "exec.Command os.StartProcess syscall.Exec plugin.Open", []int{0}, "", 0},
 			{kCmd, "exec.CommandContext", []int{1}, "", 0},
 			{kCmd, "exec.Command exec.CommandContext", []int{2, 3}, "", 's'},
 			{kXSS, "template.HTML template.JS template.HTMLAttr template.URL", []int{0}, "", 0},
 			{kXSS, "fmt.Fprintf fmt.Fprint fmt.Fprintln io.WriteString", []int{0, 1, 2, 3, 4}, "", 'w'},
 			{kXSS, "w.Write rw.Write c.Writer.Write", []int{0}, "", 'h'},
 			{kXSS, "c.HTML c.HTMLString", []int{1}, "", 'h'},
-			{kPath, "os.Open os.ReadFile os.Create os.OpenFile os.Remove os.RemoveAll os.WriteFile os.ReadDir ioutil.ReadFile ioutil.WriteFile ioutil.ReadDir c.File c.SendFile", []int{0}, "", 0},
+			{kPath, "os.Open os.ReadFile os.Create os.OpenFile os.Remove os.RemoveAll os.WriteFile os.ReadDir ioutil.ReadFile ioutil.WriteFile ioutil.ReadDir c.File c.SendFile os.Mkdir os.MkdirAll os.DirFS os.Truncate filepath.Glob filepath.Walk filepath.WalkDir", []int{0}, "", 0},
+			{kPath, "os.Rename os.Symlink os.Link", []int{0, 1}, "", 0},
 			{kPath, "http.ServeFile", []int{2}, "", 0},
 			{kSSRF, "http.Get http.Post http.Head http.PostForm *.client.Get client.Get httpClient.Get", []int{0}, "", 0},
 			{kSSRF, "c.Get c.Post c.Head hc.Get hc.Post cli.Get http.DefaultClient.Get http.DefaultClient.Post client.Post client.Head httpClient.Post httpClient.Head *.httpClient.Get *.http.Get", []int{0}, `http\.(Default)?Client\b`, 0},
-			{kSSRF, "http.NewRequest", []int{1}, "", 0},
+			{kSSRF, "http.NewRequest net.Dial net.DialTimeout tls.Dial", []int{1}, "", 0},
+			{kSSRF, "*.R().Get *.R().Post *.R().Put *.R().Patch *.R().Delete *.R().Head", []int{0}, `resty`, 0},
 			{kSSRF, "http.NewRequestWithContext", []int{2}, "", 0},
 			{kRedirect, "http.Redirect", []int{2}, "", 0},
 			{kRedirect, "c.Redirect ctx.Redirect", []int{1}, "", 0},

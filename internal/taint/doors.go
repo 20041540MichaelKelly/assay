@@ -93,6 +93,16 @@ func (w *walker) doorAt(at, a int) (d door, ok bool) {
 		if w.has(`WebSocketServer|\bwss\b|\bio\.on\(\s*['"]connect|net\.createServer`) {
 			return door{note: "whoever is connected sends this"}, true
 		}
+	case w.callable(p): // onCall((request) => …), or as it was before: onCall((data, context) => …)
+		open := at
+		for open < a && !ts[open].is("(") && !ts[open].is("=>") {
+			open++
+		}
+		d := door{note: "anyone can call this function", key: "data"}
+		if list := w.args(open, a); open < a && ts[open].is("(") && len(list) > 1 || ts[min(open+1, a-1)].id("data") || ts[at].id("data") {
+			d.key = ""
+		}
+		return d, true
 	case ts[p].is("(") && (ts[p-1].id("mutation") || ts[p-1].id("query") || ts[p-1].id("subscription")) && ts[p-2].is(".") && w.has(`[pP]rocedure\b|initTRPC|@trpc/server`):
 		return door{note: "anyone who may call this procedure sends its input", key: "input"}, true
 	case w.has(`\b(Query|Mutation|Subscription)\s*:`):
@@ -115,6 +125,31 @@ func (w *walker) doorAt(at, a int) (d door, ok bool) {
 		}
 	}
 	return
+}
+
+// callable says whether the function right after token p is handed to Firebase's
+// onCall, as its only argument or behind the options.
+func (w *walker) callable(p int) bool {
+	if w.ts[p].is(",") && w.ts[p-1].is("}") && w.ts[p-1].mate > 1 {
+		p = w.ts[p-1].mate - 1
+	}
+	return w.ts[p].is("(") && w.ts[p-1].id("onCall") && w.has(`firebase|functions`)
+}
+
+// enter gives the parameter named at token s, the n-th, what comes in by a door.
+func (w *walker) enter(sc *scope, d door, n, s int) bool {
+	p := w.ts[s].text
+	v, ok := d.through(n, w.ts[s].line, p, d.key)
+	if ok && d.key != "" {
+		p += "." + d.key
+		for _, x := range w.plainFields() {
+			sc.vars[p+"."+x] = val{}
+		}
+	}
+	if ok {
+		sc.vars[p] = v
+	}
+	return ok
 }
 
 // through is what comes in by a door as parameter n, or as its property key.

@@ -93,6 +93,19 @@ func TestRulesBadAndSafe(t *testing.T) {
 		// R106
 		{"R106", "a.js", "js", "app.use(cors({\n  origin: '*',\n  methods: ['GET'],\n  credentials: true,\n}));", true},
 		{"R106", "a.js", "js", "app.use(cors({ origin: '*' }));", false},
+		{"R106", "a.js", "js", "app.use(cors({ origin: (origin, cb) => cb(null, true), credentials: true }));", true},
+		{"R106", "a.js", "js", "app.use(cors({\n  origin: function (origin, callback) {\n    return callback(null, true);\n  },\n  credentials: true,\n}));", true},
+		{"R106", "a.js", "js", "app.use(cors({ origin: (origin, cb) => cb(null, allowed.has(origin)), credentials: true }));", false},
+		{"R106", "a.go", "go", "cors.New(cors.Config{\n\tAllowOriginFunc:  func(origin string) bool { return true },\n\tAllowCredentials: true,\n})", true},
+		{"R106", "a.go", "go", "cors.New(cors.Config{\n\tAllowOriginFunc:  func(origin string) bool { return origin == site },\n\tAllowCredentials: true,\n})", false},
+		{"R127", "a.js", "js", "libxml.parseXml(body, { noent: true })", true},
+		{"R127", "a.js", "js", "libxml.parseXml(body, { noent: false })", false},
+		{"R127", "a.py", "python", "p = etree.XMLParser(resolve_entities=True)", true},
+		{"R127", "a.py", "python", "p.setFeature(feature_external_ges, True)", true},
+		{"R127", "a.py", "python", "p = etree.XMLParser(resolve_entities=False)", false},
+		{"R109", "a.py", "python", "dill.loads(data)", true},
+		{"R109", "a.py", "python", "jsonpickle.decode(data)", true},
+		{"R109", "a.py", "python", "json.loads(data)", false},
 		{"R106", "a.js", "js", "app.use(cors({ credentials: true, origin: 'https://x.test' }));", false},
 		{"R106", "a.js", "js", "res.setHeader('Access-Control-Allow-Origin', '*');\n\n\n\n\n\n\n\n\nres.setHeader('Access-Control-Allow-Credentials', 'true');", false},
 		{"R106", "a.js", "js", "res.setHeader('Access-Control-Allow-Origin', '*');\nres.setHeader('Access-Control-Allow-Credentials', 'true');", true},
@@ -266,8 +279,8 @@ func TestBinaryAndUnknownLanguages(t *testing.T) {
 
 func TestAllSortedAndName(t *testing.T) {
 	rs := All()
-	if len(rs) != 21 {
-		t.Fatalf("want 21 rules, got %d", len(rs))
+	if len(rs) != 22 {
+		t.Fatalf("want 22 rules, got %d", len(rs))
 	}
 	for i := 1; i < len(rs); i++ {
 		if rs[i-1].ID >= rs[i].ID {

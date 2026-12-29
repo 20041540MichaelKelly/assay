@@ -2,6 +2,7 @@ package taint
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -79,6 +80,9 @@ func (w *walker) walk(i, end int, sc *scope, depth int) (exits bool) {
 			declare = false
 			i++
 			continue
+		}
+		if t.kind == lex.String && w.lang == "js" && i+1 < end && w.ts[i+1].is(":") && strings.EqualFold(t.text, "access-control-allow-origin") && w.has(withCookies) {
+			w.hit(w.eval(i+2, w.exprEnd(i+2, end, true), sc, 0), kOrigin, t, t.text, sc)
 		}
 		if t.kind != lex.Ident {
 			if (t.is("[") || t.is("{")) && declare {
@@ -554,6 +558,21 @@ var (
 	reFlunks    = regexp.MustCompile(`(?i)invalid|not_?valid|unsafe|unknown|not_?known|untrusted|disallow|not_?allowed|not_?permitted`) // says yes to what is wrong
 )
 
+// siteOnly says what text that fits a pattern can no longer do, when the pattern
+// goes by the end of a website's name: /\.example\.com$/.
+func siteOnly(re string) kind {
+	re = strings.TrimRight(re, "abcdefghijklmnopqrstuvwxyz")
+	if !strings.HasSuffix(re, `$/`) || strings.HasSuffix(re, `\$/`) {
+		return 0
+	}
+	if strings.HasPrefix(re, `/^http`) && !reBareDot.MatchString(re) {
+		return kOrigin | kSSRF | kRedirect
+	}
+	return kOrigin
+}
+
+var reBareDot = regexp.MustCompile(`(?:^|[^\\])\.`)
+
 func (w *walker) atom(a, b int) (g guard, ok bool) {
 	a = w.skipNL(a, b)
 	neg := false
@@ -740,6 +759,9 @@ func (w *walker) atom(a, b int) (g guard, ok bool) {
 		if reOwnSite.MatchString(re) { // /^\/(?!\/)/: a path of this site
 			return out(arg(0), kRedirect, true)
 		}
+		if k := siteOnly(re); k != 0 {
+			return out(arg(0), k, true)
+		}
 		return
 	case "match", "fullmatch":
 		if w.lang == "python" {
@@ -753,10 +775,19 @@ func (w *walker) atom(a, b int) (g guard, ok bool) {
 			if reAnchoredPy.MatchString(s) && (meth == "fullmatch" || strings.HasSuffix(s, "$") || strings.HasSuffix(s, `\Z`)) {
 				return out(arg(1), kAll, true)
 			}
+			if meth == "fullmatch" {
+				s = "^" + strings.Trim(s, "^$") + "$"
+			}
+			if k := siteOnly("/" + s + "/"); k != 0 {
+				return out(arg(1), k, true)
+			}
 			return
 		}
 		if len(args) == 1 {
 			if s := w.skipNL(args[0][0], args[0][1]); s < args[0][1] && w.ts[s].kind == lex.Regex && !reAnchored.MatchString(w.ts[s].text) {
+				if k := siteOnly(w.ts[s].text); k != 0 {
+					return out(recv, k, true)
+				}
 				return
 			}
 			return out(recv, kAll, true)
@@ -1144,9 +1175,10 @@ func (w *walker) body(f *fn, at, a, b int, expr bool, up *scope, depth int) {
 	}
 	cb, hasCB := w.cb[at]
 	if w.lang == "js" && w.ts[at].kind == lex.Ident && at+1 < a && w.ts[at+1].is("=>") {
-		if p := w.ts[at].text; hasCB {
+		p := w.ts[at].text
+		if way, opened := w.doorAt(at, a); hasCB {
 			sc.vars[p] = cb
-		} else {
+		} else if !opened || !w.enter(sc, way, 0, at) {
 			sc.vars[p] = sym(0)
 		}
 	} else if open < a {
@@ -1215,15 +1247,7 @@ func (w *walker) body(f *fn, at, a, b int, expr bool, up *scope, depth int) {
 				idx++
 				continue
 			}
-			if v, ok := way.through(n, w.ts[s].line, p, way.key); opened && ok && !reSafeType.MatchString(typ) {
-				if way.key != "" {
-					sc.vars[p+"."+way.key] = v
-					for _, x := range w.plainFields() {
-						sc.vars[p+"."+way.key+"."+x] = val{}
-					}
-				} else {
-					sc.vars[p] = v
-				}
+			if opened && !reSafeType.MatchString(typ) && w.enter(sc, way, n, s) {
 				idx++
 				continue
 			}
@@ -1234,6 +1258,8 @@ func (w *walker) body(f *fn, at, a, b int, expr bool, up *scope, depth int) {
 				sc.vars[p] = val{}
 			case w.lang == "go" && (strings.Contains(typ, "http.") || strings.Contains(typ, ".Context") || typ == "error"):
 				// the request itself, or nothing a user controls
+			case w.lang == "python" && w.ts[s-1].is("**") && w.hasAny([2]int{open, a}, "request") && w.has(django): // def get(self, request, **kwargs)
+				sc.vars[p] = val{from: []origin{{fn: -1, k: kAll &^ (kOwn | kPath), noObj: true, small: true, steps: []finding.Step{{Line: w.ts[s].line, Note: "user input enters here: " + p + " (from the address)"}}}}}
 			case sc.route:
 				in := val{from: []origin{{fn: -1, k: kAll, str: typ == "str", noObj: true, steps: []finding.Step{{Line: w.ts[s].line, Note: "user input enters here: " + p + " (from the route)"}}}}}
 				if strings.Contains(typ, "UploadFile") {
@@ -1523,17 +1549,17 @@ func (w *walker) assign(i, end int, sc *scope, depth int, declare bool, pend *[]
 		last := left[0].parts[len(left[0].parts)-1]
 		k := kind(0)
 		switch {
-		case w.sp.assign == nil:
+		case w.sp.assign == nil || w.lang == "python" && !slices.Contains(left[0].parts, "headers"):
 		case strings.HasSuffix(name, "location.href"):
 			k = kRedirect
-		case last == "location":
+		case last == "location" && w.lang == "js":
 			if len(left[0].parts) == 1 && !declare || reWindow.MatchString(name) {
 				k = kRedirect
 			}
 		default:
 			k = w.sp.assign[last]
 		}
-		if k != 0 {
+		if k != 0 && (k != kOrigin || w.has(withCookies)) {
 			w.hit(v, k, w.ts[start], name, sc)
 		}
 	}
@@ -1837,9 +1863,15 @@ func (w *walker) sinks(parts []string, open, end int, sc *scope) {
 	if len(args) == 0 {
 		return
 	}
+	if w.lang == "python" {
+		w.savesAll(parts, args, at, sc)
+	}
 	ids := w.sp.sinkIndex[name]
 	if len(parts) > 1 {
 		ids = append(ids[:len(ids):len(ids)], w.sp.sinkIndex["*."+meth]...)
+	}
+	if len(parts) > 2 { // *.client.Get
+		ids = append(ids, w.sp.sinkIndex["*."+parts[len(parts)-2]+"."+meth]...)
 	}
 	if len(parts) == 1 && len(ids) == 0 && (w.isFetch(name) && w.known(parts) == nil || name == "request" && w.fromPackage(open-1, "request")) {
 		ids = w.sp.sinkIndex["fetch"]
@@ -1897,7 +1929,7 @@ func (w *walker) sinks(parts []string, open, end int, sc *scope) {
 			if s.mode == 'q' && w.lang == "js" && from < a[1] && w.ts[from].is("{") {
 				fields := map[string]val{}
 				w.object(from, a[1], sc, 0, fields)
-				for _, f := range []string{"text", "sql"} {
+				for _, f := range []string{"text", "sql", "query"} {
 					if v, ok := fields[f]; ok {
 						w.hit(v, kSQL, at, name+"()", sc)
 					}
@@ -1953,7 +1985,7 @@ func (w *walker) sinks(parts []string, open, end int, sc *scope) {
 				if !v.html && !w.anyHTML(args, sc) {
 					continue
 				}
-			case 'm':
+			case 'm', 'O':
 				v = objects(v)
 			case 't':
 				if !v.text { // a function
@@ -2061,8 +2093,40 @@ func (w *walker) lookups() {
 	}
 }
 
+// savesAll recognises the ways to put all fields of a request into a record in
+// Python: User(**request.json), objects.create(**data), and setattr(user, key, …)
+// with a key that somebody else chose.
+func (w *walker) savesAll(parts []string, args [][2]int, at tok, sc *scope) {
+	meth, name := parts[len(parts)-1], dotted(parts)
+	set := name == "setattr" && len(args) == 3
+	saves := strings.Contains(name, "objects") && (meth == "create" || meth == "update" || meth == "get_or_create" || meth == "update_or_create" || meth == "create_user")
+	model := !set && !saves && meth != "" && meth[0] >= 'A' && meth[0] <= 'Z'
+	if !set && !saves && !model || w.has(`(?i)pydantic|marshmallow|serializer|schema\b|validat|wtforms|sanitize|dataclass`) || model && !w.has(`\bsession\.add\(|\.save\(\)|\.objects\b`) {
+		return
+	}
+	if set {
+		v := w.eval(args[1][0], args[1][1], sc, 0)
+		if v.bad(kCode) {
+			v.from = append([]origin(nil), v.from...)
+			for i := range v.from {
+				v.from[i].k |= kWhole
+			}
+			w.hit(v, kWhole, at, "setattr(), which sets whatever field it is told to", sc)
+		}
+		return
+	}
+	for _, a := range args {
+		if s := w.skipNL(a[0], a[1]); s < a[1] && w.ts[s].is("**") {
+			w.hit(w.eval(s+1, a[1], sc, 0), kWhole, at, name+"()", sc)
+		}
+	}
+}
+
 // pathOps are the methods of a pathlib.Path that open or remove what it points to.
 var pathOps = map[string]bool{"read_text": true, "read_bytes": true, "write_text": true, "write_bytes": true, "unlink": true, "rmdir": true, "iterdir": true, "open": true, "touch": true}
+
+// Words of Python that can stand in front of a bracket without being called.
+var pyWords = map[string]bool{"with": true, "return": true, "in": true, "and": true, "or": true, "not": true, "await": true, "if": true, "elif": true, "while": true, "yield": true, "else": true, "is": true, "assert": true, "for": true}
 
 // receiver is the x of x.name(…), for the "(" of the call.
 func (w *walker) receiver(open int, sc *scope) val {
@@ -2073,7 +2137,7 @@ func (w *walker) receiver(open int, sc *scope) val {
 	for i > 0 {
 		if m := w.ts[i].mate; m >= 0 && m < i {
 			i = m
-			if w.ts[max(i-1, 0)].kind != lex.Ident {
+			if p := w.ts[max(i-1, 0)]; p.kind != lex.Ident || pyWords[p.text] {
 				break
 			}
 			i--

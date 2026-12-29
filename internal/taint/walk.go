@@ -1067,6 +1067,11 @@ func (w *walker) object(i, end int, sc *scope, depth int, fields map[string]val)
 // reWhole matches a request's body, and not a field of it.
 var reWhole = regexp.MustCompile(`^(?:req|request|ctx\.request)\.body$|^(?:req|request|ctx\.request|c\.req)\.(?:json|parseBody|formData)\(\)$`)
 
+var rePyWhole = regexp.MustCompile(`^(?:self\.)?(?:flask\.)?request\.(?:json|form|data|POST|values)$|^(?:self\.)?(?:flask\.)?request\.(?:get_json|json|form)\(\)$`)
+
+// rePyObject matches what a Python program can get an object from. All else is text.
+var rePyObject = regexp.MustCompile(`request\.(?:json|data|get_json\(\))`)
+
 // nameKind is what the patterns for input say about a name.
 type nameKind struct{ input, browser, entry, own, header, whole bool }
 
@@ -1082,11 +1087,13 @@ func (w *walker) kindOf(name string) nameKind {
 	is.entry = w.sp.entry != nil && w.sp.entry.MatchString(name)
 	if is.input || is.browser {
 		is.own, is.header = reOwnURL.MatchString(name), reHeaders.MatchString(name)
-		is.whole = w.lang == "js" && reWhole.MatchString(name)
+		is.whole = w.lang == "js" && reWhole.MatchString(name) || w.lang == "python" && rePyWhole.MatchString(name)
 	}
 	w.kinds[name] = is
 	return is
 }
+
+const django = `\bdjango\b|rest_framework`
 
 // source says whether a dotted chain is user input.
 func (w *walker) source(parts []string, line int, called bool) (val, bool) {
@@ -1113,6 +1120,12 @@ func (w *walker) source(parts []string, line int, called bool) (val, bool) {
 	if k == kAll {
 		k &^= kOwn
 	}
+	if w.lang == "python" && parts[0] == "self" && len(parts) > 1 && parts[1] == "kwargs" {
+		if !w.has(django) {
+			return val{}, false
+		}
+		k &^= kPath // a piece of the address between two slashes
+	}
 	if is.own {
 		k &^= kSSRF | kRedirect
 		if w.lang == "js" && k&kSQL != 0 {
@@ -1127,6 +1140,9 @@ func (w *walker) source(parts []string, line int, called bool) (val, bool) {
 	}
 	str := len(parts) >= 3 && (parts[1] == "query" || parts[1] == "params") && !called || called && parts[len(parts)-1] == "get"
 	noObj := len(parts) > 1 && (parts[1] == "params" || parts[1] == "headers" || parts[1] == "cookies" || parts[1] == "url") || called && parts[len(parts)-1] != "json" && parts[len(parts)-1] != "parseBody"
+	if w.lang == "python" {
+		noObj = !rePyObject.MatchString(name)
+	}
 	small := !(len(parts) > 1 && (parts[1] == "body" || parts[1] == "request" && len(parts) > 2 && parts[2] == "body") || called && (parts[len(parts)-1] == "json" || parts[len(parts)-1] == "text" || parts[len(parts)-1] == "formData" || parts[len(parts)-1] == "parseBody"))
 	return val{from: []origin{{fn: -1, k: k, str: str, noObj: noObj, small: small, steps: []finding.Step{{Line: line, Note: "user input enters here: " + clip(name, 60)}}}}}, true
 }
@@ -1233,10 +1249,24 @@ var reOptions = regexp.MustCompile(`(?i)^_?(options|opts|config|settings|default
 // call works out what a call returns.
 func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth int) val {
 	v := w.returnOf(parts, recv, open, end, sc, depth)
-	if v.bad(kWhole) && len(parts) > 0 && !wholeStays[dotted(parts)] && !reWhole.MatchString(dotted(parts)+"()") && w.known(parts) == nil {
+	if v.bad(kWhole) && !w.keepsAll(parts) && w.known(parts) == nil {
 		v = v.without(kWhole) // schema.parse(body), pick(body, "name")
 	}
 	return v
+}
+
+// keepsAll says whether a call gives back all fields of what it is given, or is
+// the one that reads them from the request.
+func (w *walker) keepsAll(parts []string) bool {
+	if len(parts) == 0 {
+		return true
+	}
+	name := dotted(parts)
+	if w.lang == "python" {
+		meth := parts[len(parts)-1]
+		return name == "dict" || meth == "to_dict" || meth == "copy" || rePyWhole.MatchString(name+"()")
+	}
+	return wholeStays[name] || reWhole.MatchString(name+"()")
 }
 
 // Calls that keep all fields of what they are given.

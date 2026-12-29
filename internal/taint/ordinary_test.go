@@ -228,6 +228,45 @@ func TestSavesItAll(t *testing.T) {
 	}
 }
 
+// The same in Python, where a record is filled with **.
+func TestSavesItAllPython(t *testing.T) {
+	const head = "from flask import request\nfrom models import User, db\n\n@app.route('/x', methods=['POST'])\ndef x():\n    "
+	for src, want := range map[string]string{
+		"db.session.add(User(**request.json))":                                                                               "T214",
+		"data = request.get_json()\n    db.session.add(User(**data))":                                                        "T214",
+		"db.session.add(User(**request.form.to_dict()))":                                                                     "T214",
+		"for k, v in request.json.items():\n        setattr(user, k, v)":                                                     "T214",
+		"User.objects.filter(id=1).update(**request.data)":                                                                   "T214",
+		"data = request.get_json()\n    db.session.add(User(name=data['name']))":                                             "",
+		"for k, v in request.json.items():\n        if k in ('name', 'mail'):\n            setattr(user, k, v)":              "",
+		"for k, v in request.json.items():\n        if k not in ALLOWED:\n            continue\n        setattr(user, k, v)": "",
+		"setattr(user, 'name', request.json['name'])":                                                                        "",
+	} {
+		if got := rulesIn("python", head+src+"\n"); got != want {
+			t.Errorf("%s: got [%s] want [%s]", src, got, want)
+		}
+	}
+}
+
+// The website that asked is told that it may read the answer, with cookies.
+func TestEveryOrigin(t *testing.T) {
+	const cookies = ` res.header("Access-Control-Allow-Credentials", "true");`
+	for src, want := range map[string]string{
+		`res.header("Access-Control-Allow-Origin", req.headers.origin);` + cookies:                                                     "T215",
+		`const o = req.get("origin") || "*"; res.set("Access-Control-Allow-Origin", o);` + cookies:                                     "T215",
+		`const headers = { "Access-Control-Allow-Origin": req.headers.origin, "Access-Control-Allow-Credentials": "true" };`:           "T215",
+		`const o = req.headers.origin; if (/^https:\/\/example\.com/.test(o)) res.header("Access-Control-Allow-Origin", o);` + cookies: "T215",
+		`res.header("Access-Control-Allow-Origin", req.headers.origin);`:                                                               "",
+		`const o = req.headers.origin; if (allowed.includes(o)) res.header("Access-Control-Allow-Origin", o);` + cookies:               "",
+		`const o = req.headers.origin; if (/\.example\.com$/.test(o)) res.header("Access-Control-Allow-Origin", o);` + cookies:         "",
+		`const o = req.headers.origin; res.header("Access-Control-Allow-Origin", allowed.includes(o) ? o : allowed[0]);` + cookies:     "",
+	} {
+		if got := rulesIn("js", src+"\n"); got != want {
+			t.Errorf("%s: got [%s] want [%s]", src, got, want)
+		}
+	}
+}
+
 // Ways in that are not a request object.
 func TestDoors(t *testing.T) {
 	const run = `const { exec } = require("child_process");` + "\n"
