@@ -124,3 +124,27 @@ func TestFolderAcrossFiles(t *testing.T) {
 		t.Error(r.Findings[0].Severity)
 	}
 }
+
+// A project can call its login check anything. Assay reads what it does.
+func TestOwnLoginCheck(t *testing.T) {
+	m := map[string]string{"lib/gate.ts": "export async function whoGoesThere() {\n  const s = await read()\n  if (!s) throw new Response('no', { status: 401 })\n  return s.user\n}\n"}
+	for _, n := range []string{"orders", "users", "teams", "files", "plans"} {
+		m["app/api/"+n+"/route.ts"] = "import { whoGoesThere } from '@/lib/gate'\nexport async function GET() {\n  const user = await whoGoesThere()\n  return Response.json(await list(user))\n}\n"
+	}
+	w := newWorld(t, m)
+	w.git("switch", "-qc", "f")
+	w.commit("open one", map[string]string{"app/api/purge/route.ts": "export async function POST() {\n  await purge()\n  return Response.json({})\n}\n"})
+	r := w.grade(Push{})
+	w.want(r, "B", "G308")
+	if f := r.Findings[0]; f.Path != "app/api/purge/route.ts" || !strings.Contains(f.Message, "5 of the 5") || !strings.Contains(f.Message, "whoGoesThere()") {
+		t.Errorf("%+v", f)
+	}
+	w.onto(map[string]string{"z.js": clean})
+	w.commit("take one out", map[string]string{"app/api/users/route.ts": "export async function GET() {\n  return Response.json(await list())\n}\n"})
+	w.want(w.grade(Push{}), "D", "G301")
+	// one route that was open before is not this push's doing
+	w = newWorld(t, map[string]string{"r.js": "router.get('/a', requireAuth, a);\nrouter.get('/b', requireAuth, b);\nrouter.get('/d', (q, r) => r.json(1));\n"})
+	w.git("switch", "-qc", "f")
+	w.commit("one more with a check", map[string]string{"r.js": "router.get('/a', requireAuth, a);\nrouter.get('/b', requireAuth, b);\nrouter.get('/c', requireAuth, c);\nrouter.get('/d', (q, r) => r.json(1));\n"})
+	w.want(w.grade(Push{}), "A", "")
+}

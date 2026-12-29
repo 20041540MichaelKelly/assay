@@ -401,7 +401,16 @@ func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
 		for _, x := range was.fs {
 			have.add(x)
 		}
+		var open map[string]bool // routes that made no check before this push either
 		for _, x := range now.fs {
+			if x.RuleID == "G308" && len(f.old.Content) > 0 {
+				if open == nil {
+					open = before.Unchecked(f.old)
+				}
+				if open[strings.TrimSpace(x.Snippet)] {
+					continue
+				}
+			}
 			if !have.take(x) {
 				fresh = append(fresh, x)
 			}
@@ -451,7 +460,7 @@ func GradePush(repo gitx.Repo, p Push) (finding.Result, error) {
 			found = append(found, x)
 		}
 	}
-	found = append(found, removed(files, is.file)...)
+	found = append(found, removed(files, before, is.file)...)
 
 	// Unchanged files that call changed code: a push can make them dangerous.
 	users, cut := callers(repo, head, before, after, is, files)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/20041540MichaelKelly/assay/internal/finding"
 	"github.com/20041540MichaelKelly/assay/internal/lex"
+	"github.com/20041540MichaelKelly/assay/internal/taint"
 )
 
 // protection is something whose removal makes code less safe. Removing one adds
@@ -58,6 +59,7 @@ type view struct {
 	lower []string
 	known map[string]bool // see units
 	twos  map[string]int  // see body
+	own   *regexp.Regexp  // the project's own names for a login check
 }
 
 func newView(f finding.File) *view {
@@ -74,6 +76,9 @@ func newView(f finding.File) *view {
 }
 
 func (p protection) match(v *view, i int) bool {
+	if p.id == "G301" && v.own != nil && v.own.MatchString(v.lines[i]) && !reImport.MatchString(v.lines[i]) {
+		return true
+	}
 	for _, h := range strings.Fields(p.hints) {
 		if strings.Contains(v.lower[i], h) {
 			if p.id == "G303" && reCompare.MatchString(v.lines[i]) {
@@ -160,6 +165,11 @@ func (p protection) sights(v *view) []sight {
 		s := sight{text: even(l), names: map[string]bool{}, line: i + 1, body: body(lines, i)}
 		for _, n := range p.re.FindAllString(l, -1) {
 			s.names[strings.ToLower(strings.TrimRight(n, "("))] = true
+		}
+		if p.id == "G301" && v.own != nil {
+			for _, n := range v.own.FindAllString(l, -1) {
+				s.names[strings.ToLower(n)] = true
+			}
 		}
 		s.route = routeOf(l)
 		s.wide = s.route == "" && reWide.MatchString(l) && !reLiteral.MatchString(l)
@@ -308,11 +318,13 @@ func overlap(a, b map[string]bool) bool {
 //
 // Counting would not do: a push could make up for a removed check with one
 // that protects something else.
-func removed(files []changed, read func(string) (finding.File, bool)) []finding.Finding {
+func removed(files []changed, before *taint.Project, read func(string) (finding.File, bool)) []finding.Finding {
 	var out []finding.Finding
 	was, is := make([]*view, len(files)), make([]*view, len(files))
+	own := houseChecks(files, before)
 	for i, c := range files {
 		was[i], is[i] = newView(code(c.old)), newView(code(c.new))
+		was[i].own, is[i].own = own, own
 	}
 	for _, p := range protections {
 		type side struct{ was, now []sight }
@@ -386,6 +398,32 @@ func removed(files []changed, read func(string) (finding.File, bool)) []finding.
 		}
 	}
 	return out
+}
+
+// houseChecks matches the names of the functions that turn people away for the
+// routes in the changed files, as they were before the push. A project can call
+// its login check anything.
+func houseChecks(files []changed, before *taint.Project) *regexp.Regexp {
+	if before == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var names []string
+	for _, c := range files {
+		if len(c.old.Content) == 0 || finding.IsTest(c.old.Path) {
+			continue
+		}
+		for _, n := range before.Checks(c.old) {
+			if !seen[n] && len(names) < 50 {
+				seen[n] = true
+				names = append(names, regexp.QuoteMeta(n))
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return regexp.MustCompile(`\b(?:` + strings.Join(names, "|") + `)\b`)
 }
 
 // loadChecks says whether a SvelteKit page still has a check on the session

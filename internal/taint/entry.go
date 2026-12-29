@@ -28,6 +28,7 @@ type Call struct {
 	Name  string
 	Line  int
 	Front bool // it stands in front of the handler, as middleware or a decorator
+	wide  bool // it stands in front of all of them, as app.use(…) does
 }
 
 var (
@@ -63,12 +64,12 @@ func (w *walker) entries() []Entry {
 // look adds what the range [a, b) calls to e, and notes whether it turns people away.
 func (w *walker) look(e *Entry, a, b int) {
 	for i := a; i < b && i < len(w.ts); i++ {
-		if w.ts[i].kind != lex.Ident || i > 0 && w.ts[i-1].is(".") {
+		if w.ts[i].kind != lex.Ident || i > 0 && (w.ts[i-1].is(".") || w.ts[i-1].id("function") || w.ts[i-1].id("def") || w.ts[i-1].id("func") || w.ts[i-1].id("class")) {
 			continue
 		}
 		parts, n := w.chain(i, b)
 		if n < b && w.ts[n].is("(") || n >= b || w.ts[n].is(",") || w.ts[n].is(")") || w.ts[n].is("]") || w.ts[n].is("}") || w.ts[n].kind == lex.Newline || w.ts[n].is(";") {
-			if len(e.Calls) < 200 {
+			if len(e.Calls) < 200 && !(parts[0] == "require" && w.lang == "js") {
 				e.Calls = append(e.Calls, Call{Name: dotted(parts), Line: w.ts[i].line})
 			}
 		}
@@ -550,7 +551,7 @@ func (w *walker) jsEntries() (out []Entry) {
 				w.handler(&f.uses, r[0], r[1])
 			}
 			for k := range f.uses.Calls {
-				f.uses.Calls[k].Front = true
+				f.uses.Calls[k].Front, f.uses.Calls[k].wide = true, true
 			}
 			if !limited {
 				fronts = append(fronts, f)
@@ -760,10 +761,13 @@ func (w *walker) goEntries() (out []Entry) {
 // ---- what the routes of a project have in common ----
 
 // Names that are meant to be reached without a login.
-var rePublicName = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:log-?in|log-?out|sign-?in|sign-?up|sign-?out|register|auth|oauth2?|sso|saml|oidc|callback|forgot|reset|verify|verification|confirm|unsubscribe|health\w*|ready|readyz|live|livez|ping|status|metrics|version|web-?hooks?|hooks?|cron|public|static|assets|robots|favicon|sitemap|manifest|docs|openapi|swagger|about|home|terms|privacy|csrf|token|contact|waitlist|newsletter|subscribe|embed|og|opengraph|feed|rss|well-known|trpc|graphql|revalidate|preview|draft|telemetry|analytics|share[ds]?|invite\w*)(?:$|[^a-z])|(?:login|logout|signin|signup|signout|register|webhook|public|callback|password)|^\w* ?/?$|\*`)
+var rePublicName = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:log-?in|log-?out|sign-?in|sign-?up|sign-?out|register|auth|oauth2?|sso|saml|oidc|callback|forgot|reset|verify|verification|confirm|unsubscribe|health\w*|ready|readyz|live|livez|ping|status|metrics|version|web-?hooks?|hooks?|cron|public|static|assets|robots|favicon|sitemap|manifest|docs|openapi|swagger|about|home|terms|privacy|csrf|token|contact|waitlist|newsletter|subscribe|embed|og|opengraph|feed|rss|well-known|trpc|graphql|revalidate|preview|draft|telemetry|analytics|share[ds]?|invite\w*)(?:$|[^a-z])|(?:login|logout|signin|signup|signout|register|webhook|public|callback|password)|^(?:[A-Z]+ )?/?$|\*`)
 
 // reGuardName matches the usual names for a check on who is calling.
 var reGuardName = regexp.MustCompile(`(?i)auth|login|logged|permission|require|ensure|protect|guard|session|admin|role|jwt|token|current_?user|verify|getuser|member|access|owner|policy|can[A-Z]|whoami|signature|secret|apikey|api_key`)
+
+// reWideGuard is for app.use(…), where session() only reads who it is and turns nobody away.
+var reWideGuard = regexp.MustCompile(`(?i)^(?:.*\.)?(?:auth\w*|\w*(?:require|ensure|check|verify|protect|guard|authenticate|authorize|login|logged)\w*|\w*jwt\w*)(?:\(\))?$`)
 
 // house is what the routes of a project do before they answer. One goroutine
 // at a time uses it, because the outlines it reads are shared.
@@ -841,7 +845,13 @@ func (h *house) look(file, name string, depth int) (g gate) {
 		if !ok {
 			d, a, b, ok = w.elsewhere(parts)
 		}
-		if !ok || a >= len(d.ts) {
+		if ok {
+			a = d.skipNL(a, b)
+		}
+		if !ok || a >= len(d.ts) || a >= b || d.ts[a].id("await") { // what a check gave back is no check
+			continue
+		}
+		if t := d.ts[a]; d.lang != "js" && !(t.id("def") || t.id("async") || t.id("func") || t.id("class")) {
 			continue
 		}
 		g = gate{asks: d.asks(a, b), path: d.path, line: d.ts[a].line, known: true}
@@ -873,7 +883,7 @@ func (h *house) guarded(file string, e Entry) (c Call, g gate, ok bool) {
 		}
 		if g := h.gateAt(file, x.Name, 0); g.asks {
 			return x, g, true
-		} else if maybe == nil && !g.known && reGuardName.MatchString(x.Name) {
+		} else if maybe == nil && !g.known && reGuardName.MatchString(x.Name) && (!x.wide || reWideGuard.MatchString(x.Name)) {
 			maybe = &e.Calls[i]
 		}
 	}
@@ -917,6 +927,20 @@ func (p *Project) OpenRoutes(f finding.File) []finding.Finding {
 			}
 		}
 		out = append(out, h.report(f, e, peers))
+	}
+	return out
+}
+
+// Unchecked lists the lines of the routes of a file that make no check.
+func (p *Project) Unchecked(f finding.File) map[string]bool {
+	h, leave := p.enter()
+	defer leave()
+	out := map[string]bool{}
+	l := f.Lines()
+	for _, e := range h.entries(f.Path) {
+		if _, _, ok := h.guarded(f.Path, e); !ok && !e.Asks && e.Line > 0 && e.Line <= len(l) {
+			out[strings.TrimSpace(l[e.Line-1])] = true
+		}
 	}
 	return out
 }
