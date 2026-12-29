@@ -1504,6 +1504,7 @@ type swap struct {
 
 var swaps = []swap{
 	{"R101", "js", regexp.MustCompile(`(rejectUnauthorized|strictSSL)(\s*:\s*)false`), "${1}${2}true", "checks certificates again", "If the server has a certificate of its own, pass that in the ca option."},
+	{"R126", "js", regexp.MustCompile(`\bnew\s+Buffer\(`), "Buffer.from(", "copies a text or a list, and turns a number away", ""},
 	{"R101", "python", regexp.MustCompile(`(verify\s*=\s*)False`), "${1}True", "checks certificates again", "If the server has a certificate of its own, give verify the path to it."},
 	{"R101", "python", regexp.MustCompile(`ssl\._create_unverified_context`), "ssl.create_default_context", "checks certificates again", ""},
 	{"R101", "go", regexp.MustCompile(`(InsecureSkipVerify\s*:\s*)true`), "${1}false", "checks certificates again", "If the server has a certificate of its own, put it in RootCAs."},

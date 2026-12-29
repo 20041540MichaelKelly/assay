@@ -432,8 +432,12 @@ func (w *walker) exprEnd(i, end int, comma bool) int {
 // chain reads a dotted name such as req.query.id or r.URL.Query().Get at i.
 // It stops before a call's "(" . next is the index after it.
 func (w *walker) chain(i, end int) (parts []string, next int) {
-	parts = append(parts, w.ts[i].text)
-	i++
+	if parts = w.required(i, end); parts != nil {
+		i += 4
+	} else {
+		parts = append(parts, w.ts[i].text)
+		i++
+	}
 	for i < end {
 		w.tick()
 		j := i
@@ -475,6 +479,31 @@ func (w *walker) chain(i, end int) (parts []string, next int) {
 		break
 	}
 	return parts, i
+}
+
+// required names the module in require("x"), used on the spot and not kept in a
+// variable: its known name, or one that leads to the file.
+func (w *walker) required(i, end int) []string {
+	ts := w.ts
+	if w.lang != "js" || !ts[i].id("require") || i+4 >= end || !ts[i+1].is("(") || ts[i+2].kind != lex.String || !ts[i+3].is(")") || !ts[i+4].is(".") && !ts[i+4].is("(") {
+		return nil
+	}
+	from := ts[i+2].text
+	if name := modules[strings.TrimPrefix(from, "node:")]; name != "" {
+		return strings.Split(name, ".")
+	}
+	if w.proj == nil || w.imports == nil || !strings.HasPrefix(from, ".") {
+		return nil
+	}
+	local := "require(" + from + ")"
+	if _, ok := w.imports[local]; !ok {
+		x := w.proj.jsPath(w.path, from)
+		if x == "" {
+			return nil
+		}
+		w.imports[local] = binding{x, "*"}
+	}
+	return []string{local}
 }
 
 // args splits the range between a call's brackets at its commas.

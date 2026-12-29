@@ -80,7 +80,7 @@ type sink struct {
 	names string
 	args  []int  // which arguments matter; -1 is the last one
 	needs string // the file must contain this text (a regexp)
-	mode  byte   // 'q' needs SQL-looking text or a database-looking receiver; 'h' needs HTML; 's' needs shell on; 'd' receiver must look like a database; 'm' looks like a model
+	mode  byte   // 'i' needs "insertHTML" first; 'q' needs SQL-looking text or a database-looking receiver; 'h' needs HTML; 's' needs shell on; 'd' receiver must look like a database; 'm' looks like a model
 }
 
 // Some input cannot do every kind of harm. A page's own address keeps its host,
@@ -149,6 +149,7 @@ var specs = map[string]*spec{
 			{kXSS, "document.write document.writeln", []int{0}, "", 0},
 			{kXSS, "$ jQuery", []int{0}, "", 'b'},
 			{kXSS, "*.insertAdjacentHTML", []int{1}, "", 0},
+			{kXSS, "*.execCommand", []int{2}, `(?i)insertHTML`, 'i'},
 			{kXSS, "$().html $().append $().prepend $().after $().before", []int{0}, "", 0},
 			{kXSS, "res.send response.send reply.send", []int{0}, "", 'h'},
 			{kXSS, "res.write res.end response.write response.end", []int{0}, "", 'H'},

@@ -507,7 +507,10 @@ func (w *walker) plain(a, b int) (string, bool) {
 
 var reAnchored = regexp.MustCompile(`^/\^[^.]*\$/[a-z]*$`)
 var reAnchoredPy = regexp.MustCompile(`^\^?[^.]*(\$|\\Z)?$`)
-var reValidator = regexp.MustCompile(`(?i)^(is_?|has_?|valid|check_?)?.*(allow|valid|safe|uuid|whitelist|permitted|known|trusted|int|digit|alnum|alphanumeric|numeric|identifier)`)
+var (
+	reValidator = regexp.MustCompile(`(?i)allow|valid|safe|uuid|whitelist|permitted|known|trusted|digit|alnum|alphanumeric|numeric|identifier|^is_?int(?:eger)?$`)
+	reFlunks    = regexp.MustCompile(`(?i)invalid|not_?valid|unsafe|unknown|not_?known|untrusted|disallow|not_?allowed|not_?permitted`) // says yes to what is wrong
+)
 
 func (w *walker) atom(a, b int) (g guard, ok bool) {
 	a = w.skipNL(a, b)
@@ -743,7 +746,7 @@ func (w *walker) atom(a, b int) (g guard, ok bool) {
 		return out(arg(0), kRedirect|kSSRF, true)
 	}
 	if reValidator.MatchString(meth) && len(args) > 0 {
-		return out(arg(0), kAll, true)
+		return out(arg(0), kAll, !reFlunks.MatchString(meth))
 	}
 	return
 }
@@ -1691,6 +1694,11 @@ func (w *walker) sinks(parts []string, open, end int, sc *scope) {
 		}
 		if s.mode == 's' && !w.shellOn(open, end) {
 			continue
+		}
+		if s.mode == 'i' {
+			if k := w.skipNL(args[0][0], args[0][1]); k >= args[0][1] || !strings.EqualFold(w.ts[k].text, "insertHTML") {
+				continue
+			}
 		}
 		if s.mode == 'r' && w.hasAny([2]int{open, w.mate(open, end)}, "root") {
 			continue

@@ -73,6 +73,8 @@ func repairs() []repairCase {
 		{"first only, pattern", "a.js", `s = s.replace(/'/, "\\'");`, `s = s.replace(/'/g, "\\'");`, ""},
 		{"TLS", "a.js", `const a = new https.Agent({ rejectUnauthorized: false });`, `const a = new https.Agent({ rejectUnauthorized: true });`, ""},
 		{"TLS, Python", "a.py", "requests.get(u, verify=False)\n", "requests.get(u, verify=True)\n", ""},
+		{"strictSSL", "a.js", "get(u, { strictSSL: false });\n", "get(u, { strictSSL: true });\n", ""},
+		{"Buffer", "a.js", "const b = new Buffer(opts.auth).toString('base64');\n", "const b = Buffer.from(opts.auth).toString('base64');\n", ""},
 		{"yaml", "a.py", "import yaml\nx = yaml.load(open(p), Loader=yaml.Loader)\n", "import yaml\nx = yaml.safe_load(open(p))\n", ""},
 		{"debug", "a.py", "app.run(debug=True)\n", "app.run(debug=False)\n", ""},
 		{"socket", "a.js", "wss.on('connection', (ws) => {\n  ws.on('message', (m) => {\n    const d = JSON.parse(m);\n    use(d);\n  });\n});\n",

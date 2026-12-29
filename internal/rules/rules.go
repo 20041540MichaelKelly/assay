@@ -378,6 +378,9 @@ var (
 	// R101
 	reNodeTLS      = regexp.MustCompile(`(?i)['"]?NODE_TLS_REJECT_UNAUTHORIZED['"]?\]?\s*[=:]\s*['"]?0['"]?`)
 	reJSReject     = regexp.MustCompile(`['"]?\brejectUnauthorized['"]?\s*:\s*false\b`)
+	reJSStrictSSL  = regexp.MustCompile(`['"]?\bstrictSSL['"]?\s*:\s*false\b`)
+	reNewBuffer    = regexp.MustCompile(`\bnew\s+Buffer\(\s*((?:[\w$]+\.)*([\w$]+))\s*\)`)
+	reBufferSize   = regexp.MustCompile(`(?i)^(?:\d.*|.*(?:len|length|size|bytes|count|capacity|max|total|offset|num))$`)
 	rePyVerify     = regexp.MustCompile(`\bverify\s*=\s*False\b`)
 	rePyUnverified = regexp.MustCompile(`\bssl\._create_unverified_context\b`)
 	reGoInsecure   = regexp.MustCompile(`\bInsecureSkipVerify\s*[:=]\s*true\b`)
@@ -520,7 +523,7 @@ func hitsR101(c *fileCtx) []int {
 	var list []rx
 	switch c.lang {
 	case "js":
-		list = append(list, rx{"rejectunauthorized", reJSReject})
+		list = append(list, rx{"rejectunauthorized", reJSReject}, rx{"strictssl", reJSStrictSSL})
 	case "python":
 		list = append(list, rx{"verify", rePyVerify}, rx{"_create_unverified", rePyUnverified})
 	case "go":
@@ -967,6 +970,35 @@ var allRules = []Rule{
 		Fix:     "Leave it out, or log only whether it is there.",
 		Langs:   []string{"js", "python", "go"}, hits: hitsR125,
 	},
+	{
+		ID: "R126", Title: "Buffer made from a value of any kind", Severity: finding.Low, CWE: "CWE-770", OWASP: "A06:2025",
+		Message: "new Buffer(x) copies a text, but given a number it sets aside that many bytes, and older versions of Node leave in them what the memory held before. Whoever can send a number where a text is expected can fill the memory, or read it.",
+		Fix:     "Use Buffer.from(x) for a text or a list, and Buffer.alloc(n) for a size.",
+		Langs:   []string{"js"}, hits: hitsR126,
+	},
+}
+
+// hitsR126 finds new Buffer(x) where nothing says that x is a text or a size.
+func hitsR126(c *fileCtx) []int {
+	if !bytes.Contains(c.low, []byte("buffer(")) {
+		return nil
+	}
+	var out []int
+	for _, m := range reNewBuffer.FindAllSubmatchIndex(c.masked, -1) {
+		arg, last := c.masked[m[2]:m[3]], c.masked[m[4]:m[5]]
+		if reBufferSize.Match(last) {
+			continue
+		}
+		before := c.masked[max(0, m[0]-300):m[0]]
+		if i := bytes.LastIndex(before, append([]byte("typeof "), arg...)); i >= 0 && !bytes.Contains(c.code[max(0, m[0]-300)+i:m[0]], []byte("number")) {
+			continue // what it is was looked at just before
+		}
+		if bytes.Contains(before, append(append([]byte("isArray("), arg...), ')')) || bytes.Contains(before, append(append([]byte("isString("), arg...), ')')) {
+			continue
+		}
+		out = append(out, m[0])
+	}
+	return out
 }
 
 // hitsR124 finds programs and archives that are downloaded over plain http.

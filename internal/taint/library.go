@@ -32,7 +32,12 @@ type api struct {
 	names map[string]bool // functions and classes, by the name they have here
 	parts [][2]int        // values written right where they are exported
 	calls map[string]bool // functions that this file calls itself
+	given []given         // what the exported functions give back
 }
+
+// given is an object, or a function, that an exported function returns. Its
+// methods are there for the caller as well.
+type given struct{ a, b, inner int }
 
 func (w *walker) exports() *api {
 	x := &api{names: map[string]bool{}, calls: map[string]bool{}}
@@ -137,12 +142,110 @@ func (w *walker) exports() *api {
 			x.calls[t.text] = true
 		}
 	}
+	made := w.factories()
+	for n, f := range w.fns {
+		if n < 400 && (made[f] || f.inner == 0 && f.path == "" && x.public(w, f)) {
+			w.returned(f, x)
+		}
+	}
 	return x
+}
+
+// returned adds what f gives back to its caller: the methods of an object, or
+// functions by their name.
+func (w *walker) returned(f *fn, x *api) {
+	ts := w.ts
+	give := func(i int) {
+		i = w.skipNL(i, f.b)
+		for i < f.b && ts[i].is("(") && w.skipNL(i+1, f.b) < f.b && ts[w.skipNL(i+1, f.b)].is("{") {
+			i = w.skipNL(i+1, f.b)
+		}
+		switch {
+		case i >= f.b:
+		case ts[i].is("{"):
+			x.given = append(x.given, given{i, w.mate(i, len(ts)), f.inner + 1})
+			for _, a := range w.args(i, len(ts)) {
+				if n := w.idents(a); len(n) == 1 || len(n) == 2 && w.hasPunct(a, ":") {
+					x.names[n[len(n)-1]] = true
+				}
+			}
+		case ts[i].id("function"), ts[i].id("async"), ts[i].is("("):
+			x.given = append(x.given, given{i - 1, i + 2, f.inner + 1})
+		case ts[i].kind == lex.Ident && !ts[i].id("new"):
+			if p, n := w.chain(i, len(ts)); len(p) == 1 && (n >= len(ts) || !ts[n].is("(")) {
+				x.names[p[0]] = true
+			}
+		}
+	}
+	if p := w.prevSig(f.a); p >= 0 && ts[p].is("=>") { // (o) => ({ run(a) {…} })
+		give(f.a)
+		return
+	}
+	var inside [][2]int
+	for _, g := range w.fns {
+		if g != f && g.path == "" && g.inner == f.inner+1 && g.a >= f.a && g.b <= f.b {
+			inside = append(inside, [2]int{g.a, g.b})
+		}
+	}
+	for i := f.a; i < f.b && i < len(ts); i++ {
+		for _, r := range inside {
+			if i >= r[0] && i < r[1] {
+				i = r[1] - 1
+				break
+			}
+		}
+		if ts[i].id("return") && i+1 < f.b && ts[i+1].kind != lex.Newline {
+			give(i + 1)
+		}
+	}
+}
+
+// factories finds the functions that make a module for browsers and Node alike:
+// (function (root, make) { module.exports = make() })(this, function () {…}) and
+// define(["a"], function (a) {…}).
+func (w *walker) factories() map[*fn]bool {
+	ts := w.ts
+	var made map[*fn]bool
+	for i := 1; i+1 < len(ts); i++ {
+		if !ts[i].is("(") || ts[i].mate < 0 {
+			continue
+		}
+		p := w.prevSig(i)
+		if p < 0 {
+			continue
+		}
+		wraps := ts[p].is(")") && ts[p].mate >= 0 && (ts[ts[p].mate+1].id("function") || ts[ts[p].mate+1].is("(")) || ts[p].is("}") // })(…) and }(…)
+		if !ts[p].id("define") && !(wraps && ts[p].mate >= 0 && w.hasExports(ts[p].mate, p)) {
+			continue
+		}
+		for _, r := range w.args(i, len(ts)) {
+			a := w.skipNL(r[0], r[1])
+			for _, f := range w.fns {
+				if f.inner == 0 && f.path == "" && f.at >= a && f.at <= a+2 && f.a > a && f.b <= r[1]+1 {
+					if made == nil {
+						made = map[*fn]bool{}
+					}
+					made[f] = true
+				}
+			}
+		}
+	}
+	return made
+}
+
+// hasExports says whether the range exports something.
+func (w *walker) hasExports(a, b int) bool {
+	for i := a; i < b; i++ {
+		if w.ts[i].id("exports") {
+			return true
+		}
+	}
+	return false
 }
 
 // public says whether others can call f.
 func (x *api) public(w *walker, f *fn) bool {
-	if len(x.names) == 0 && len(x.parts) == 0 || strings.HasPrefix(f.name, "_") || strings.HasPrefix(f.name, "#") {
+	if len(x.names)+len(x.parts)+len(x.given) == 0 || strings.HasPrefix(f.name, "_") || strings.HasPrefix(f.name, "#") {
 		return false
 	}
 	p := w.prevSig(f.at)
@@ -163,6 +266,11 @@ func (x *api) public(w *walker, f *fn) bool {
 	}
 	if f.inner == 0 && x.inPart(f.at) {
 		return true
+	}
+	for _, g := range x.given {
+		if f.inner == g.inner && f.at > g.a && f.at < g.b {
+			return true
+		}
 	}
 	// a property of something, that this file never calls: it is there for others
 	return f.name != "" && p > 0 && (w.ts[p].is(":") || w.ts[p].is("=") && p > 1 && w.ts[p-2].is(".")) && !x.calls[f.name]
