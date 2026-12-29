@@ -100,7 +100,7 @@ So most holes of this kind get past it, as they get past the others. What it doe
 - **Cleaning that does not clean**: a tag that comes back together after it was cut out, an escape that stops at the first quote, a link filter that forgets `data:`.
 - **Risky settings**: TLS checks off, broken hashes and ciphers, unsigned JWTs, open CORS, secrets in variables that end up in the browser (`VITE_…`, `NEXT_PUBLIC_…`), script injection in GitHub Actions, workflows that run a stranger's pull request with your repo's rights, over-powered containers, and hidden characters that make code read differently from how it runs.
 
-`assay rules` lists all 66.
+`assay rules` lists all 67.
 
 ## How the grade works
 

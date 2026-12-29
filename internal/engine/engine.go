@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	Version      = "0.2.0"
+	Version      = "0.3.0"
 	ConfigFile   = ".assay.json"
 	BaselineFile = ".assay-baseline.json"
 	maxCommits   = 1000

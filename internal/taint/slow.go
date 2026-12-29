@@ -172,10 +172,17 @@ func (w *walker) slow(parts []string, start, name, open, end int, sc *scope) {
 	if every[meth] && !strings.Contains(flags, "g") {
 		flags += "g"
 	}
+	if !w.slows[p.re] && len(w.slows) >= redos.Most {
+		return
+	}
 	bad, ok := redos.Check(p.re, flags, w.lang == "python")
 	if !ok {
 		return
 	}
+	if w.slows == nil {
+		w.slows = map[string]bool{}
+	}
+	w.slows[p.re] = true
 	// text that went through replace(/-+/g, "-") holds no long run of dashes
 	long := strings.Repeat(bad.Pump, 40)
 	need := kSlow

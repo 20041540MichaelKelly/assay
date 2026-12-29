@@ -25,6 +25,7 @@ const (
 	kSel    // becomes a jQuery selector
 	kOwn    // begins with the path that was asked for
 	kHang   // hangs a pattern even when it is short; a limit on its length does not help
+	kWhole  // everything that was sent, with whatever fields the sender likes; not part of kAll
 	kAll    = kSQL | kCmd | kCode | kXSS | kPath | kSSRF | kRedirect | kTmpl | kNoSQL | kSlow | kRegexp | kSel | kOwn | kHang
 )
 
@@ -53,6 +54,8 @@ var rules = map[kind]rule{
 	kNoSQL: {"T209", "NoSQL injection", "A request field goes straight into a database filter. Sent as an object such as {\"$ne\": null}, it matches everything.",
 		"Turn it into a string first (String(value)), or validate the request against a schema.", "CWE-943", "A05:2025", finding.Medium},
 	kSlow: {"T210", "Slow pattern on user input", "", "Turn down long input before the pattern sees it, or rewrite the pattern so that only one part can match each piece of text.", "CWE-1333", "A06:2025", finding.High},
+	kWhole: {"T214", "Everything the request sends is saved", "All fields of the request go into the database, also the ones that your form does not have. Anyone can add isAdmin, a price or someone else's id.",
+		"Pick the fields that may be set, { name: body.name }, or check the body against a schema that drops all others.", "CWE-915", "A08:2025", finding.Medium},
 	kRegexp: {"T211", "Pattern built from user input", "Text a user controls becomes a regular expression. Some patterns take forever, so one request can hang the server.",
 		"Escape it first (RegExp.escape, escape-string-regexp, re.escape), or compare plain text.", "CWE-1333", "A05:2025", finding.Medium},
 }
@@ -67,7 +70,7 @@ func Rules() []finding.Finding {
 			}
 		}
 	}
-	for _, r := range []rule{pollution, fromPage, selector, firstOnly, comesBack, halfBlock, crash, openRoute} {
+	for _, r := range []rule{pollution, rules[kWhole], fromPage, selector, firstOnly, comesBack, halfBlock, crash, openRoute} {
 		out = append(out, finding.Finding{RuleID: r.id, Title: r.title, Message: r.msg, Fix: r.fix, Severity: r.sev, CWE: r.cwe, OWASP: r.owasp})
 	}
 	return out
@@ -170,12 +173,18 @@ var specs = map[string]*spec{
 			{kRedirect, "res.redirect response.redirect reply.redirect ctx.redirect NextResponse.redirect Response.redirect c.redirect location.assign location.replace window.location.assign window.location.replace window.open", []int{0, last}, "", 0},
 			{kRedirect, "redirect permanentRedirect", []int{0}, `next/navigation|@remix-run|react-router|sveltejs`, 0},
 			{kTmpl, "ejs.render pug.render pug.compile Handlebars.compile handlebars.compile nunjucks.renderString _.template Mustache.render mustache.render doT.template", []int{0}, "", 0},
+			{kWhole, "*.create *.insertOne *.insertMany *.bulkCreate", []int{0}, "", 'W'},
+			{kWhole, "*.updateOne *.updateMany *.replaceOne *.findByIdAndUpdate *.findOneAndUpdate *.findOneAndReplace", []int{1}, "", 'W'},
+			{kWhole, "*.create *.createMany *.update *.updateMany *.upsert", []int{0}, `[pP]risma`, 'P'},
+			{kWhole, "*.values *.set", []int{0}, `drizzle`, 0},
+			{kWhole, "Object.assign", []int{1}, `\.save\(\)`, 0},
+			{kNoSQL, "*.aggregate", []int{0}, "", 'm'},
 			{kNoSQL, "*.find *.findOne *.findOneAndUpdate *.findOneAndDelete *.findOneAndReplace *.updateOne *.updateMany *.deleteOne *.deleteMany *.countDocuments *.replaceOne", []int{0}, "", 'm'},
 		},
 		assign: map[string]kind{"innerHTML": kXSS, "outerHTML": kXSS, "srcdoc": kXSS, "location": kRedirect, "location.href": kRedirect},
 	},
 	"python": {
-		sources: regexp.MustCompile(`^(self\.)?(flask\.)?request\.(args|form|json|values|data|headers|cookies|files|view_args|query_string|path|url|full_path|GET|POST|COOKIES|META|body|query_params|path_params|query|match_info|rel_url)(\.|$|\(\))|^(self\.)?(flask\.)?request\.(get_json|get_data|json|body|form|post|text)\(\)`),
+		sources: regexp.MustCompile(`^(self\.)?(flask\.)?request\.(args|form|json|values|data|headers|cookies|files|view_args|query_string|path|url|full_path|GET|POST|COOKIES|META|body|query_params|path_params|query|match_info|rel_url)(\.|$|\(\))|^(self\.)?(flask\.)?request\.(get_json|get_data|json|body|form|post|text)\(\)|^self\.get_(query_|body_)?arguments?\(\)`),
 		entry:   regexp.MustCompile(`^(member|info|zinfo|zip_info|tarinfo|entry|m|zi|ti)\.(name|filename|linkname)$`),
 		entryIf: `\b(zipfile|tarfile)\b`,
 		clean:   "int float bool len uuid.UUID UUID Decimal ord datetime.strptime date.fromisoformat datetime.fromisoformat hash isinstance generate_password_hash",
@@ -192,6 +201,7 @@ var specs = map[string]*spec{
 		sinks: []sink{
 			{kSQL, "*.execute *.executemany *.executescript *.fetch *.fetchrow *.fetchval *.fetch_all *.fetch_one *.read_sql", []int{0}, "", 'q'},
 			{kSQL, "*.raw *.extra RawSQL", []int{0}, "", 'q'},
+			{kSQL, "*.extra", []int{0, 1, 2}, `objects\.`, 0},
 			{kSQL, "text sa.text sqlalchemy.text", []int{0}, `sqlalchemy`, 'q'},
 			{kCmd, "os.system os.popen subprocess.getoutput subprocess.getstatusoutput commands.getoutput asyncio.create_subprocess_shell", []int{0}, "", 0},
 			{kCmd, "subprocess.run subprocess.call subprocess.check_call subprocess.check_output subprocess.Popen Popen run check_output check_call", []int{0}, `subprocess`, 's'},
@@ -199,6 +209,9 @@ var specs = map[string]*spec{
 			{kXSS, "Markup mark_safe markupsafe.Markup format_html SafeString", []int{0}, "", 0},
 			{kXSS, "HttpResponse HTMLResponse make_response Response", []int{0}, "", 'h'},
 			{kRegexp, "re.compile re.match re.search re.fullmatch re.findall re.finditer re.sub re.subn re.split", []int{0}, "", 0},
+			{kPath, "*.save", []int{0}, `request\.files|UploadFile`, 0},
+			{kSSRF, "session.get session.post session.put session.delete session.head session.patch s.get s.post sess.get client.get client.post client.put client.delete client.patch self.session.get self.session.post self.client.get self.client.post", []int{0}, `requests\.Session\(|httpx\.(Async)?Client\(|aiohttp\.ClientSession\(`, 0},
+			{kSSRF, "session.request client.request self.session.request", []int{1}, `requests\.Session\(|httpx\.(Async)?Client\(|aiohttp\.ClientSession\(`, 0},
 			{kPath, "open io.open send_file FileResponse os.remove os.unlink os.rmdir os.listdir shutil.rmtree shutil.copy shutil.copyfile shutil.move codecs.open aiofiles.open os.makedirs", []int{0}, "", 0},
 			{kSSRF, "requests.get requests.post requests.put requests.patch requests.delete requests.head httpx.get httpx.post httpx.put httpx.delete httpx.stream urllib.request.urlopen urlopen urllib.request.Request urllib.request.urlretrieve", []int{0}, "", 0},
 			{kSSRF, "requests.request httpx.request", []int{1}, "", 0},
@@ -238,6 +251,7 @@ var specs = map[string]*spec{
 			{kPath, "os.Open os.ReadFile os.Create os.OpenFile os.Remove os.RemoveAll os.WriteFile os.ReadDir ioutil.ReadFile ioutil.WriteFile ioutil.ReadDir c.File c.SendFile", []int{0}, "", 0},
 			{kPath, "http.ServeFile", []int{2}, "", 0},
 			{kSSRF, "http.Get http.Post http.Head http.PostForm *.client.Get client.Get httpClient.Get", []int{0}, "", 0},
+			{kSSRF, "c.Get c.Post c.Head hc.Get hc.Post cli.Get http.DefaultClient.Get http.DefaultClient.Post client.Post client.Head httpClient.Post httpClient.Head *.httpClient.Get *.http.Get", []int{0}, `http\.(Default)?Client\b`, 0},
 			{kSSRF, "http.NewRequest", []int{1}, "", 0},
 			{kSSRF, "http.NewRequestWithContext", []int{2}, "", 0},
 			{kRedirect, "http.Redirect", []int{2}, "", 0},

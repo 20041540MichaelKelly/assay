@@ -141,6 +141,10 @@ func (w *walker) walk(i, end int, sc *scope, depth int) (exits bool) {
 			case "else", "try", "finally", "do", "with", "async", "await", "new", "export", "default", "static", "public", "private", "readonly", "global", "nonlocal", "go", "defer", "yield", "typeof", "not", "and", "or", "in", "of", "class", "extends", "type", "interface", "struct":
 				i++
 				continue
+			case "$where", "$function", "$accumulator":
+				if i+1 < end && w.ts[i+1].is(":") && w.lang == "js" {
+					w.hit(w.eval(i+2, w.exprEnd(i+2, end, true), sc, 0), kCode, t, t.text+" in a MongoDB query", sc)
+				}
 			case "__html":
 				if i+1 < end && w.ts[i+1].is(":") {
 					w.hit(w.eval(i+2, w.exprEnd(i+2, end, true), sc, 0), kXSS, t, "dangerouslySetInnerHTML", sc)
@@ -314,15 +318,16 @@ func (w *walker) ifStmt(i, end int, sc *scope, depth int) (next int, exits bool)
 	if p >= end || depth >= maxNest {
 		return max(p, i+1), false
 	}
+	if w.lang == "go" { // if s := r.FormValue("s"); s != "" {
+		if r := w.splitAt(a, b, ";"); len(r) > 1 && !w.hasAny(r[0], "ok") { // not for if _, ok := allowed[s]; !ok {
+			a = r[len(r)-1][0]
+		}
+	}
 	inside, after, other := w.guards(a, b)
 	clear := func(gs []guard) func() {
 		return func() {
 			for _, g := range gs {
-				v, ok := sc.find(g.name)
-				if !ok {
-					v, ok = w.sourceNamed(g.name)
-				}
-				if ok {
+				if v, ok := w.checked(g.name, sc); ok {
 					sc.set(g.name, v.without(g.k), false)
 				}
 			}
@@ -1032,7 +1037,7 @@ func (w *walker) fnAt(at int, name string, open, single, end int) *fn {
 		f.params = []string{w.ts[single].text}
 	} else {
 		for _, a := range w.args(open, end) {
-			s := w.skipNL(a[0], a[1])
+			s := w.skipDecorators(w.skipNL(a[0], a[1]), a[1])
 			for s < a[1] && (w.ts[s].is("...") || w.ts[s].is("*") || w.ts[s].is("**")) {
 				s++
 			}
@@ -1053,7 +1058,7 @@ func (w *walker) fnAt(at int, name string, open, single, end int) *fn {
 	if name != "" {
 		w.byNam[name] = append(w.byNam[name], f)
 	}
-	if c, ok := w.classAt(at); ok && name == "constructor" && c.name != "" { // new Name(…) calls it
+	if c, ok := w.classAt(at); ok && (name == "constructor" || w.lang == "python" && name == "__init__") && c.name != "" { // new Name(…) calls it
 		f.class = c.name
 		w.byNam[c.name] = append(w.byNam[c.name], f)
 	}
@@ -1125,7 +1130,7 @@ func (w *walker) body(f *fn, at, a, b int, expr bool, up *scope, depth int) {
 		f.route = true
 	}
 	sym := func(p int) val {
-		return val{from: []origin{{fn: f.id, param: p, k: kAll}}}
+		return val{from: []origin{{fn: f.id, param: p, k: kAll | kWhole}}}
 	}
 	// find the parameter list again to read types and patterns
 	open := at
@@ -1148,8 +1153,9 @@ func (w *walker) body(f *fn, at, a, b int, expr bool, up *scope, depth int) {
 		list := w.args(open, a)
 		idx := 0
 		handler := len(list) > 1 && w.hasAny(list[1], "res", "reply", "response", "_res")
+		way, opened := w.doorAt(at, a)
 		for n, r := range list {
-			s := w.skipNL(r[0], r[1])
+			s := w.skipDecorators(w.skipNL(r[0], r[1]), r[1])
 			for s < r[1] && (w.ts[s].is("...") || w.ts[s].is("*") || w.ts[s].is("**")) {
 				s++
 			}
@@ -1166,6 +1172,17 @@ func (w *walker) body(f *fn, at, a, b int, expr bool, up *scope, depth int) {
 					key, local := names[0], names[len(names)-1]
 					if len(names) > 1 && w.hasPunct(q, "=") {
 						local = names[0]
+					}
+					if opened {
+						if v, ok := way.through(n, w.ts[q[0]].line, local, key); ok {
+							sc.vars[local] = v
+							for _, x := range w.plainFields() {
+								if way.key != "" {
+									sc.vars[local+"."+x] = val{}
+								}
+							}
+							continue
+						}
 					}
 					switch {
 					case n == 0 && handler && fieldSource[key]:
@@ -1193,6 +1210,23 @@ func (w *walker) body(f *fn, at, a, b int, expr bool, up *scope, depth int) {
 				continue
 			}
 			typ := w.typeOf(list, n, s, r)
+			if name, ok := w.decorated(r[0], r[1]); ok && !reSafeType.MatchString(typ) {
+				sc.vars[p], _ = door{note: "from the request, by @" + name, all: true}.through(n, w.ts[s].line, p, "")
+				idx++
+				continue
+			}
+			if v, ok := way.through(n, w.ts[s].line, p, way.key); opened && ok && !reSafeType.MatchString(typ) {
+				if way.key != "" {
+					sc.vars[p+"."+way.key] = v
+					for _, x := range w.plainFields() {
+						sc.vars[p+"."+way.key+"."+x] = val{}
+					}
+				} else {
+					sc.vars[p] = v
+				}
+				idx++
+				continue
+			}
 			switch {
 			case hasCB && n == 0:
 				sc.vars[p] = cb
@@ -1201,10 +1235,13 @@ func (w *walker) body(f *fn, at, a, b int, expr bool, up *scope, depth int) {
 			case w.lang == "go" && (strings.Contains(typ, "http.") || strings.Contains(typ, ".Context") || typ == "error"):
 				// the request itself, or nothing a user controls
 			case sc.route:
-				if reNotInput.MatchString(typ) || w.hasAny(r, "Depends", "Security") {
+				in := val{from: []origin{{fn: -1, k: kAll, str: typ == "str", noObj: true, steps: []finding.Step{{Line: w.ts[s].line, Note: "user input enters here: " + p + " (from the route)"}}}}}
+				if strings.Contains(typ, "UploadFile") {
+					sc.vars[p], sc.vars[p+".filename"] = val{}, in
+				} else if reNotInput.MatchString(typ) || w.hasAny(r, "Depends", "Security") {
 					sc.vars[p] = val{}
 				} else {
-					sc.vars[p] = val{from: []origin{{fn: -1, k: kAll, str: typ == "str", noObj: true, steps: []finding.Step{{Line: w.ts[s].line, Note: "user input enters here: " + p + " (from the route)"}}}}}
+					sc.vars[p] = in
 				}
 			default:
 				sc.vars[p] = sym(idx)
@@ -1371,7 +1408,12 @@ func (w *walker) unpack(i, m int, base string, simple bool, rv val, sc *scope, d
 
 func (w *walker) assign(i, end int, sc *scope, depth int, declare bool, pend *[]later) int {
 	if w.lang != "js" && !w.atStart(i) && !declare {
-		return 0
+		switch {
+		case w.lang == "go" && (w.ts[i-1].id("if") || w.ts[i-1].id("switch") || w.ts[i-1].id("for")): // if s := …; s != "" {
+		case w.lang == "python" && i+1 < end && w.ts[i+1].is(":="): // if (s := …):
+		default:
+			return 0
+		}
 	}
 	start := i
 	type target struct {
@@ -1600,15 +1642,24 @@ func (w *walker) cleared(gs []guard, sc *scope) bool {
 	}
 	sc.open()
 	for _, g := range gs {
-		v, ok := sc.find(g.name)
-		if !ok {
-			v, ok = w.sourceNamed(g.name)
-		}
-		if ok {
+		if v, ok := w.checked(g.name, sc); ok {
 			sc.set(g.name, v.without(g.k), false)
 		}
 	}
 	return true
+}
+
+// checked is what is known of a name that a condition looks at. It may be a
+// property of something: body.next, where body is what came in.
+func (w *walker) checked(name string, sc *scope) (val, bool) {
+	if v, ok := sc.find(name); ok {
+		return v, true
+	}
+	if v, ok := w.sourceNamed(name); ok {
+		return v, true
+	}
+	v := w.was(name, sc)
+	return v, len(v.from) > 0
 }
 
 // calls handles a dotted name and every call hanging off it, and returns where to go on.
@@ -1693,7 +1744,7 @@ func (w *walker) calls(i, end int, sc *scope, depth int, member bool) int {
 			if k := w.skipNL(j+1, end); k < end && w.ts[k].kind == lex.Ident {
 				var more []string
 				more, n = w.chain(k, end)
-				parts = append(parts, more...)
+				parts = append(short(parts), more...)
 				if !member {
 					parts = w.real(parts)
 				}
@@ -1709,7 +1760,7 @@ func (w *walker) calls(i, end int, sc *scope, depth int, member bool) int {
 	}
 }
 
-var grows = map[string]bool{"push": true, "unshift": true, "append": true, "extend": true, "insert": true, "add": true}
+var grows = map[string]bool{"WriteString": true, "push": true, "unshift": true, "append": true, "extend": true, "insert": true, "add": true}
 
 // grow handles list.push(x): the list now holds what x is.
 func (w *walker) grow(a, b int, args [][2]int, sc *scope) {
@@ -1778,6 +1829,11 @@ func (w *walker) sinks(parts []string, open, end int, sc *scope) {
 	line := w.ts[open].line
 	at := w.ts[open-1]
 	args := w.args(open, end)
+	if w.lang == "python" && pathOps[meth] && len(parts) > 1 { // (Path("files") / name).read_text()
+		if v := w.receiver(open, sc); v.bad(kPath) {
+			w.hit(v, kPath, at, meth+"()", sc)
+		}
+	}
 	if len(args) == 0 {
 		return
 	}
@@ -1812,7 +1868,13 @@ func (w *walker) sinks(parts []string, open, end int, sc *scope) {
 		if s.mode == 'r' && len(args) > 1 && w.hasAny([2]int{args[1][0], w.mate(open, end)}, "root") {
 			continue
 		}
-		if s.mode == 'm' && (recv == "" || !(recv[0] >= 'A' && recv[0] <= 'Z' || strings.Contains(name, "collection")) || w.hasAny(args[0], "where")) {
+		if s.mode == 'm' && (recv == "" || !(recv[0] >= 'A' && recv[0] <= 'Z' || strings.Contains(name, "collection")) || w.hasAny(args[0], "where", "$where")) {
+			continue
+		}
+		if s.kind == kWhole && w.has(`(?i)validat|celebrate|schema\b|sanitize`) {
+			continue // the body may well have been checked on the way here
+		}
+		if s.mode == 'W' && !(recv != "" && recv[0] >= 'A' && recv[0] <= 'Z' || strings.Contains(name, "collection")) {
 			continue
 		}
 		if s.mode == 'c' && !w.hasAny(args[0], "ctx", "context", "Context", "Background", "TODO") {
@@ -1845,6 +1907,18 @@ func (w *walker) sinks(parts []string, open, end int, sc *scope) {
 			v := w.eval(from, a[1], sc, 0)
 			if shell { // one word of the command
 				v = v.inside()
+			}
+			if s.mode == 'P' { // prisma.user.create({ data: body })
+				fields := map[string]val{}
+				if from < a[1] && w.ts[from].is("{") {
+					w.object(from, a[1], sc, 0, fields)
+				}
+				v = join(join(fields["data"], fields["create"]), fields["update"])
+			}
+			if s.mode == 'W' && from < a[1] && w.ts[from].is("{") { // { $set: body }
+				fields := map[string]val{}
+				w.object(from, a[1], sc, 0, fields)
+				v = join(v, join(fields["$set"], fields["$setOnInsert"]))
 			}
 			if s.mode == 'o' {
 				fields := map[string]val{}
@@ -1985,6 +2059,32 @@ func (w *walker) lookups() {
 		r.msg = "A user controls part of a path that is looked up here, so \"../\" tells them which files there are outside the folder. What happens to the file after that could not be followed."
 		w.report(r, x.at, append(x.o.steps[:len(x.o.steps):len(x.o.steps)], reaches(x.name+"()", x.at.line)))
 	}
+}
+
+// pathOps are the methods of a pathlib.Path that open or remove what it points to.
+var pathOps = map[string]bool{"read_text": true, "read_bytes": true, "write_text": true, "write_bytes": true, "unlink": true, "rmdir": true, "iterdir": true, "open": true, "touch": true}
+
+// receiver is the x of x.name(…), for the "(" of the call.
+func (w *walker) receiver(open int, sc *scope) val {
+	if open < 3 || !w.ts[open-2].is(".") {
+		return val{}
+	}
+	i := open - 3
+	for i > 0 {
+		if m := w.ts[i].mate; m >= 0 && m < i {
+			i = m
+			if w.ts[max(i-1, 0)].kind != lex.Ident {
+				break
+			}
+			i--
+			continue
+		}
+		if i < 2 || !w.ts[i-1].is(".") {
+			break
+		}
+		i -= 2
+	}
+	return w.eval(i, open-2, sc, 0)
 }
 
 // fromPackage says whether the name at a token stands for a package that goes by name.

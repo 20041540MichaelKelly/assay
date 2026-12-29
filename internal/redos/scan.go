@@ -114,6 +114,10 @@ func unquote(s string) string {
 	return b.String()
 }
 
+// Most is how many slow patterns are looked for in one file. Showing that one is
+// slow takes a tenth of a second, and a file with this many has made its point.
+const Most = 30
+
 // Scan reports the patterns in a file that can hang.
 func Scan(f finding.File) []finding.Finding {
 	if f.Lang != "js" && f.Lang != "python" || f.IsBinary() {
@@ -125,6 +129,9 @@ func Scan(f finding.File) []finding.Finding {
 	for _, l := range Literals(f.Lang, f.Content) {
 		if l.Token.Line == last {
 			continue // one for each line is enough
+		}
+		if len(out) == Most {
+			break
 		}
 		v, ok := Hangs(l.Pattern, l.Flags, f.Lang == "python")
 		if !ok {

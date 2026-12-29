@@ -200,3 +200,116 @@ func TestWaysToThePrototype(t *testing.T) {
 		t.Errorf("the way to it: %+v", fs)
 	}
 }
+
+// Everything that comes in goes into the database, or only what was picked.
+func TestSavesItAll(t *testing.T) {
+	for src, want := range map[string]string{
+		`User.create(req.body)`:                                                                    "T214",
+		`User.findByIdAndUpdate(id, req.body, { new: true })`:                                      "T214",
+		`db.collection("users").updateOne({ _id: id }, { $set: req.body })`:                        "T214",
+		`const { prisma } = require("./prisma"); prisma.user.create({ data: { ...req.body } })`:    "T214",
+		`async function f(request) { const body = await request.json(); await User.create(body) }`: "T214",
+		`async function f(u) { Object.assign(u, req.body); await u.save() }`:                       "T214",
+		`save(req.body); function save(data) { return User.create(data) }`:                         "T214",
+		`User.create({ name: req.body.name })`:                                                     "",
+		`const { name } = req.body; User.create({ name })`:                                         "",
+		`User.create(Input.parse(req.body))`:                                                       "",
+		`User.create(pick(req.body, ["name"]))`:                                                    "",
+		`app.post("/x", validate(input), (req, res) => { User.create(req.body) })`:                 "",
+		`cache.create(req.body)`:                                                                   "",
+		`User.find({ $where: "this.name == '" + req.query.n + "'" })`:                              "T203",
+		`User.findOne({ email: { $eq: req.body.email } })`:                                         "",
+		`User.findOne({ email: req.body.email })`:                                                  "T209",
+		`User.aggregate([{ $match: { team: req.body.team } }])`:                                    "T209",
+	} {
+		if got := rulesIn("js", src+"\n"); got != want {
+			t.Errorf("%s: got [%s] want [%s]", src, got, want)
+		}
+	}
+}
+
+// Ways in that are not a request object.
+func TestDoors(t *testing.T) {
+	const run = `const { exec } = require("child_process");` + "\n"
+	for name, c := range map[string][2]string{
+		"NestJS":                    {`@Controller("x") class C { @Get() go(@Query("h") h: string) { exec("ping " + h) } }`, "T202"},
+		"NestJS, a whole body":      {`@Controller("x") class C { @Post() go(@Body() body: Ping) { exec("ping " + body.h) } }`, "T202"},
+		"NestJS, a number":          {`@Controller("x") class C { @Get(":id") go(@Param("id", ParseIntPipe) id: number) { exec("kill " + id) } }`, ""},
+		"NestJS, a pipe":            {`@Controller("x") class C { @Get(":id") go(@Param("id", ParseUUIDPipe) id: string) { exec("kill " + id) } }`, ""},
+		"NestJS, a service":         {`@Controller("x") class C { @Get() go(@Inject("s") s: string) { exec("ping " + s) } }`, ""},
+		"GraphQL":                   {`const resolvers = { Query: { ping: (parent, args) => exec("ping " + args.h) } }`, "T202"},
+		"GraphQL, unpacked":         {`const resolvers = { Mutation: { ping: async (_, { h }) => { exec("ping " + h) } } }`, "T202"},
+		"some other object":         {`const colors = { Primary: { ping: (parent, args) => exec("ping " + args.h) } }`, ""},
+		"tRPC":                      {`const r = router({ ping: publicProcedure.input(z.object({ h: z.string() })).mutation(async ({ input }) => { exec("ping " + input.h) }) })`, "T202"},
+		"tRPC, opts":                {`const r = router({ ping: publicProcedure.input(z.object({ h: z.string() })).query((opts) => { exec("ping " + opts.input.h) }) })`, "T202"},
+		"tRPC, a number":            {`const r = router({ ping: publicProcedure.input(z.object({ h: z.number() })).mutation(async ({ input }) => { exec("kill " + input.h) }) })`, ""},
+		"tRPC, an id":               {`const r = router({ ping: publicProcedure.input(z.object({ h: z.string().uuid() })).mutation(async ({ input }) => { exec("kill " + input.h) }) })`, ""},
+		"socket.io":                 {`io.on("connection", (socket) => { socket.on("ping", (h) => { exec("ping " + h) }) })`, "T202"},
+		"ws":                        {`const wss = new WebSocketServer({ port: 1 }); wss.on("connection", (ws) => { ws.on("message", (d) => exec("ping " + d)) })`, "T202"},
+		"a socket in the browser":   {`socket.on("ping", (h) => { exec("ping " + h) })`, ""},
+		"a server action":           {`function P() { async function go(form) { "use server"; exec("ping " + form.get("h")) } }`, "T202"},
+		"what was checked before":   {`@Controller("x") class C { @Post() go(@Body() body: Ping) { if (!isAllowed(body.h)) throw new Error("no"); exec("ping " + body.h) } }`, ""},
+		"what was checked, too far": {`@Controller("x") class C { @Post() go(@Body() body: Ping) { if (!isAllowed(body.x)) throw new Error("no"); exec("ping " + body.h) } }`, "T202"},
+	} {
+		if got := rulesIn("js", run+c[0]+"\n"); got != c[1] {
+			t.Errorf("%s: got [%s] want [%s]", name, got, c[1])
+		}
+	}
+	if got := rulesIn("js", "\"use server\";\n"+run+"export async function ping(h) { exec('ping ' + h) }\nfunction kept(h) { exec('ping ' + h) }\n"); got != "T202" {
+		t.Errorf("a file of server actions: got [%s]", got)
+	}
+}
+
+// The same in Go and Python: one handler each, and what it does with a name
+// that comes in with the request.
+func TestOrdinaryGo(t *testing.T) {
+	const top = "package a\n\nimport (\n\t\"net/http\"\n\t\"os/exec\"\n)\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n"
+	for name, body := range map[string]string{
+		"in the head of an if":  "\tif s := r.FormValue(\"s\"); s != \"\" {\n\t\texec.Command(\"sh\", \"-c\", \"ping \"+s).Run()\n\t}\n",
+		"added on, maybe":       "\tq := \"ping\"\n\tif s := r.FormValue(\"s\"); s != \"\" {\n\t\tq += \" \" + s\n\t}\n\texec.Command(\"sh\", \"-c\", q).Run()\n",
+		"in the head of switch": "\tswitch s := r.FormValue(\"s\"); s {\n\tcase \"\":\n\tdefault:\n\t\texec.Command(\"sh\", \"-c\", \"ping \"+s).Run()\n\t}\n",
+		"in a case":             "\tq := \"ls\"\n\tswitch r.FormValue(\"k\") {\n\tcase \"a\":\n\t\tq = \"ping \" + r.FormValue(\"s\")\n\tdefault:\n\t\tq = \"ls\"\n\t}\n\texec.Command(\"sh\", \"-c\", q).Run()\n",
+		"a builder":             "\tvar b strings.Builder\n\tb.WriteString(\"ping \")\n\tb.WriteString(r.FormValue(\"s\"))\n\texec.Command(\"sh\", \"-c\", b.String()).Run()\n",
+	} {
+		if got := rulesIn("go", top+body+"}\n"); got != "T202" {
+			t.Errorf("%s: got [%s]", name, got)
+		}
+	}
+	for name, c := range map[string][2]string{
+		"looked up in a table": {"\tif _, ok := hosts[r.FormValue(\"s\")]; !ok {\n\t\treturn\n\t}\n\ts := r.FormValue(\"s\")\n\tif _, ok := hosts[s]; !ok {\n\t\treturn\n\t}\n\texec.Command(\"sh\", \"-c\", \"ping \"+s).Run()\n", ""},
+		"a client of our own":  {"\tc := &http.Client{}\n\tc.Get(r.FormValue(\"u\"))\n", "T206"},
+	} {
+		if got := rulesIn("go", top+c[0]+"}\n"); got != c[1] {
+			t.Errorf("%s: got [%s] want [%s]", name, got, c[1])
+		}
+	}
+}
+
+func TestOrdinaryPython(t *testing.T) {
+	const top = "import os\nfrom flask import request\n\n@app.route('/x')\ndef x():\n"
+	for name, c := range map[string][2]string{
+		"assigned in the condition": {"    if (h := request.args.get('h')):\n        os.system('ping ' + h)\n", "T202"},
+		"kept by an object":         {"    p = Pinger(request.args['h'])\n    p.go()\n\nclass Pinger:\n    def __init__(self, h):\n        self.h = h\n\n    def go(self):\n        os.system('ping ' + self.h)\n", "T202"},
+		"kept, but as a number":     {"    p = Pinger(request.args['h'])\n    p.go()\n\nclass Pinger:\n    def __init__(self, h):\n        self.h = int(h)\n\n    def go(self):\n        os.system('ping %s' % self.h)\n", ""},
+		"a path object":             {"    from pathlib import Path\n    return (Path('files') / request.args['f']).read_text()\n", "T205"},
+		"a path object, named":      {"    p = Path('files') / request.args['f']\n    p.unlink()\n", "T205"},
+		"another open()":            {"    door.open()\n    return request.args['f']\n", ""},
+		"an upload by its name":     {"    f = request.files['f']\n    f.save(os.path.join('up', f.filename))\n", "T205"},
+		"an upload, name cleaned":   {"    f = request.files['f']\n    f.save(os.path.join('up', secure_filename(f.filename)))\n", ""},
+		"a session":                 {"    s = requests.Session()\n    return s.get(request.args['u']).text\n", "T206"},
+		"another s.get":             {"    s = {}\n    return s.get(request.args['u'])\n", ""},
+	} {
+		if got := rulesIn("python", top+c[0]); got != c[1] {
+			t.Errorf("%s: got [%s] want [%s]", name, got, c[1])
+		}
+	}
+	for name, c := range map[string][2]string{
+		"an upload in FastAPI": {"from fastapi import FastAPI, UploadFile\n\n@app.post('/x')\nasync def x(file: UploadFile):\n    with open('up/' + file.filename, 'wb') as f:\n        f.write(await file.read())\n", "T205"},
+		"Tornado":              {"class H(tornado.web.RequestHandler):\n    def get(self):\n        os.system('ping ' + self.get_argument('h'))\n", "T202"},
+		"Django's extra()":     {"def v(request):\n    return User.objects.extra(where=['name = ' + request.GET['n']])\n", "T201"},
+	} {
+		if got := rulesIn("python", c[0]); got != c[1] {
+			t.Errorf("%s: got [%s] want [%s]", name, got, c[1])
+		}
+	}
+}

@@ -83,7 +83,7 @@ func TestUsageVersionAndUnknownCommands(t *testing.T) {
 			t.Fatalf("%s: code %d", a, code)
 		}
 	}
-	if code, out, _ := call(t, dir, nil, "", "version"); code != 0 || out != "assay 0.2.0\n" {
+	if code, out, _ := call(t, dir, nil, "", "version"); code != 0 || out != "assay 0.3.0\n" {
 		t.Fatalf("version: code %d, out %q", code, out)
 	}
 	code, _, errs := call(t, dir, nil, "", "bogus")

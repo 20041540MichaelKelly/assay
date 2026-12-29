@@ -255,6 +255,9 @@ type walker struct {
 	looks   map[int]look       // see lookedUp
 	bodies  map[int]int        // where the body of a function begins → where the function does
 	lits    map[[2]int]pattern // see written
+	plains  []string           // see plainFields; nil when nobody asked yet
+	kinds   map[string]nameKind
+	slows   map[string]bool // patterns found to be slow
 }
 
 type tooBig struct{}
@@ -295,7 +298,7 @@ func scanFile(f finding.File, proj *Project, hops int) (out []finding.Finding, f
 	if len(f.Content) > maxBytes {
 		return nil, nil, "too large to follow data through"
 	}
-	w := &walker{lang: lang, sp: sp, path: f.Path, src: string(f.Content), lines: f.Lines(), needs: map[string]bool{},
+	w := &walker{lang: lang, sp: sp, path: f.Path, src: string(f.Content), lines: f.Lines(), needs: map[string]bool{}, kinds: map[string]nameKind{},
 		byPos: map[int]*fn{}, byNam: map[string][]*fn{}, proj: proj, hops: hops, imports: map[string]binding{}, holds: map[string]binding{}}
 	w.ts, note = tokens(f)
 	w.mods, w.selfs, w.roles = nil, nil, nil
@@ -324,6 +327,8 @@ func scanFile(f finding.File, proj *Project, hops int) (out []finding.Finding, f
 	}
 	if lang == "js" {
 		w.findNames()
+	}
+	if lang != "go" {
 		w.findClasses()
 	}
 	w.findPatterns()
@@ -484,7 +489,16 @@ func (w *walker) chain(i, end int) (parts []string, next int) {
 		}
 		break
 	}
-	return parts, i
+	return short(parts), i
+}
+
+// short leaves out the middle of a very long name, a.b().c().d()…: only its
+// start and its end are ever looked at, and a chain of thousands would take ages.
+func short(parts []string) []string {
+	if len(parts) <= 40 {
+		return parts
+	}
+	return append(parts[:12:12], parts[len(parts)-12:]...)
 }
 
 // required names the module in require("x"), used on the spot and not kept in a
@@ -953,6 +967,7 @@ func (w *walker) primary(i, end int, sc *scope, depth int) (val, int) {
 			if parts == nil {
 				parts = []string{"()"}
 			}
+			parts = short(parts)
 			for _, m := range more {
 				parts = append(parts, m)
 				_, inner := w.source(parts[:len(parts)-1], 0, false)
@@ -1030,12 +1045,16 @@ func (w *walker) object(i, end int, sc *scope, depth int, fields map[string]val)
 		} else {
 			v = w.eval(s, a[1], sc, depth+1)
 		}
+		if key == "$eq" {
+			v = v.without(kNoSQL) // whatever it is, it is only compared
+		}
 		if fields != nil && key != "" {
 			fields[key] = v
 		}
 		x := val{from: v.from}
 		if s < a[1] && !w.ts[s].is("...") && len(v.from) > 0 {
-			x.from = append([]origin(nil), v.from...)
+			x = x.without(kWhole)
+			x.from = append([]origin(nil), x.from...)
 			for i := range x.from {
 				x.from[i].field = true
 			}
@@ -1045,20 +1064,47 @@ func (w *walker) object(i, end int, sc *scope, depth int, fields map[string]val)
 	return all
 }
 
+// reWhole matches a request's body, and not a field of it.
+var reWhole = regexp.MustCompile(`^(?:req|request|ctx\.request)\.body$|^(?:req|request|ctx\.request|c\.req)\.(?:json|parseBody|formData)\(\)$`)
+
+// nameKind is what the patterns for input say about a name.
+type nameKind struct{ input, browser, entry, own, header, whole bool }
+
+// kindOf tries the patterns once for each name; the same names come back all the time.
+func (w *walker) kindOf(name string) nameKind {
+	is, ok := w.kinds[name]
+	if ok {
+		return is
+	}
+	w.work += 5 // this takes longer than looking at a token
+	is.input = w.sp.sources.MatchString(name)
+	is.browser = w.sp.browser != nil && w.sp.browser.MatchString(name)
+	is.entry = w.sp.entry != nil && w.sp.entry.MatchString(name)
+	if is.input || is.browser {
+		is.own, is.header = reOwnURL.MatchString(name), reHeaders.MatchString(name)
+		is.whole = w.lang == "js" && reWhole.MatchString(name)
+	}
+	w.kinds[name] = is
+	return is
+}
+
 // source says whether a dotted chain is user input.
 func (w *walker) source(parts []string, line int, called bool) (val, bool) {
+	if len(parts) > 8 { // the patterns only read the start: req.body.a.trim()…
+		parts, called = parts[:8], false
+	}
 	name := dotted(parts)
 	if called {
 		name += "()"
 	}
-	k := kind(0)
-	if w.sp.sources.MatchString(name) && !(w.lang == "go" && (parts[0] == "c" || parts[0] == "ctx") && !w.has(webGo)) {
+	is, k := w.kindOf(name), kind(0)
+	if is.input && !(w.lang == "go" && (parts[0] == "c" || parts[0] == "ctx") && !w.has(webGo)) {
 		k = kAll
 	}
-	if w.sp.browser != nil && w.sp.browser.MatchString(name) {
+	if is.browser {
 		k = kXSS | kRedirect | kCode
 	}
-	if k == 0 && w.sp.entry != nil && w.sp.entry.MatchString(name) && w.has(w.sp.entryIf) {
+	if k == 0 && is.entry && w.has(w.sp.entryIf) {
 		return val{from: []origin{{fn: -1, k: kPath, zip: true, noObj: true, small: true, steps: []finding.Step{{Line: line, Note: clip(name, 60) + " is a name inside an archive, chosen by whoever made it"}}}}}, true
 	}
 	if k == 0 {
@@ -1067,14 +1113,17 @@ func (w *walker) source(parts []string, line int, called bool) (val, bool) {
 	if k == kAll {
 		k &^= kOwn
 	}
-	if reOwnURL.MatchString(name) {
+	if is.own {
 		k &^= kSSRF | kRedirect
 		if w.lang == "js" && k&kSQL != 0 {
 			k |= kOwn
 		}
 	}
-	if reHeaders.MatchString(name) {
+	if is.header {
 		k &^= kXSS | kRedirect
+	}
+	if is.whole {
+		k |= kWhole
 	}
 	str := len(parts) >= 3 && (parts[1] == "query" || parts[1] == "params") && !called || called && parts[len(parts)-1] == "get"
 	noObj := len(parts) > 1 && (parts[1] == "params" || parts[1] == "headers" || parts[1] == "cookies" || parts[1] == "url") || called && parts[len(parts)-1] != "json" && parts[len(parts)-1] != "parseBody"
@@ -1146,6 +1195,7 @@ func (v val) member(parts []string, n int, called bool) val {
 	if len(parts) <= n {
 		return v
 	}
+	v = v.without(kWhole)
 	if v.bad(kSel) { // text from the page has no parts, so this was an object
 		out := v
 		out.from = nil
@@ -1182,6 +1232,17 @@ var reOptions = regexp.MustCompile(`(?i)^_?(options|opts|config|settings|default
 
 // call works out what a call returns.
 func (w *walker) call(parts []string, recv val, open, end int, sc *scope, depth int) val {
+	v := w.returnOf(parts, recv, open, end, sc, depth)
+	if v.bad(kWhole) && len(parts) > 0 && !wholeStays[dotted(parts)] && !reWhole.MatchString(dotted(parts)+"()") && w.known(parts) == nil {
+		v = v.without(kWhole) // schema.parse(body), pick(body, "name")
+	}
+	return v
+}
+
+// Calls that keep all fields of what they are given.
+var wholeStays = map[string]bool{"JSON.parse": true, "Object.assign": true, "Object.fromEntries": true, "structuredClone": true, "_.extend": true, "_.assign": true, "_.merge": true, "_.defaults": true}
+
+func (w *walker) returnOf(parts []string, recv val, open, end int, sc *scope, depth int) val {
 	args := w.args(open, end)
 	if len(parts) == 0 {
 		return val{}

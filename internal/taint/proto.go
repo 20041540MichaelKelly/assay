@@ -1018,7 +1018,7 @@ func (p *protoWalk) sinks() {
 		}
 		for _, l := range x.more[:min(3, len(x.more))] {
 			if !slices.ContainsFunc(steps, func(s finding.Step) bool { return s.Line == l }) && l != x.line {
-				steps = append(steps, finding.Step{Line: l, Note: "this writes to it too"})
+				steps = append(steps, finding.Step{Line: l, Note: "this writes with a key like that too"})
 			}
 		}
 		sort.SliceStable(steps, func(a, b int) bool { return steps[a].Line < steps[b].Line })

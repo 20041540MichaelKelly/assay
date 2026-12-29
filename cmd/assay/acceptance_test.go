@@ -87,7 +87,7 @@ func TestAcceptanceBasics(t *testing.T) {
 			t.Errorf("%v usage %q", a, o)
 		}
 	}
-	if o, _ := w.code(0, "", "version"); o != "assay 0.2.0\n" {
+	if o, _ := w.code(0, "", "version"); o != "assay 0.3.0\n" {
 		t.Errorf("%q", o)
 	}
 	for _, a := range [][]string{{"nope"}, {"diff", "--nope"}, {"diff", "extra"}, {"scan", "a", "b"}, {"hook"}, {"hook", "nope"}, {"push"}, {"diff", "--pass", "E"}, {"diff", "--format", "pdf"}, {"scan", "--pass"}, {"scan", "missing-folder"}, {"diff", "--head", "nope"}} {
@@ -103,8 +103,8 @@ func TestAcceptanceBasics(t *testing.T) {
 		last = id[1]
 		n++
 	}
-	if n != 66 {
-		t.Errorf("%d rules listed, want 66", n)
+	if n != 67 {
+		t.Errorf("%d rules listed, want 67", n)
 	}
 }
 

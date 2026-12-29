@@ -308,14 +308,22 @@ func (w *walker) classAt(i int) (c class, ok bool) {
 	return
 }
 
+// self is what an object calls itself.
+func (w *walker) self() string {
+	if w.lang == "python" {
+		return "self"
+	}
+	return "this"
+}
+
 // owner says which object "this" is in the function that starts at i: a class,
 // or the X of X.prototype.name = function, or of function X() { this… }.
 func (w *walker) owner(i int, f *fn) string {
-	if w.lang == "python" {
-		return ""
-	}
 	if c, ok := w.classAt(i); ok {
 		return "class " + c.name + itoa(c.a)
+	}
+	if w.lang == "python" {
+		return ""
 	}
 	p := w.prevSig(i)
 	if p >= 0 && w.ts[p].id("async") {
@@ -381,7 +389,7 @@ func (w *walker) keep(owner string, vars map[string]val) {
 				continue
 			}
 			key = name
-		} else if owner == "" || !strings.HasPrefix(name, "this.") {
+		} else if owner == "" || !strings.HasPrefix(name, w.self()+".") {
 			continue
 		}
 		if w.inst == nil {
@@ -420,7 +428,7 @@ func (w *walker) kept(parts []string, sc *scope) (val, bool) {
 		v, ok := w.inst["req."+parts[1]]
 		return v, ok
 	}
-	if parts[0] != "this" {
+	if parts[0] != w.self() {
 		return val{}, false
 	}
 	if sc.owner == "" {

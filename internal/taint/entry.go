@@ -419,7 +419,7 @@ func (p *Project) open(f finding.File) *walker {
 	if specs[lang] == nil || f.IsBinary() {
 		return nil
 	}
-	w := &walker{lang: lang, sp: specs[lang], path: f.Path, src: string(f.Content), needs: map[string]bool{}, byPos: map[int]*fn{}, byNam: map[string][]*fn{},
+	w := &walker{lang: lang, sp: specs[lang], path: f.Path, src: string(f.Content), needs: map[string]bool{}, kinds: map[string]nameKind{}, byPos: map[int]*fn{}, byNam: map[string][]*fn{},
 		proj: p, imports: map[string]binding{}, holds: map[string]binding{}}
 	w.ts, _ = tokens(f)
 	switch lang {
@@ -950,6 +950,11 @@ func (p *Project) OpenRoutes(f finding.File) []finding.Finding {
 	h, leave := p.enter()
 	defer leave()
 	var out []finding.Finding
+	type sort struct { // routes without a check that differ in nothing else have the same peers
+		kind   string
+		hidden bool
+	}
+	near := map[sort]*crowd{}
 	for _, e := range h.entries(f.Path) {
 		if e.Open || e.Asks {
 			continue
@@ -957,7 +962,11 @@ func (p *Project) OpenRoutes(f finding.File) []finding.Finding {
 		if _, _, ok := h.guarded(f.Path, e); ok {
 			continue
 		}
-		peers := h.peers(f.Path, e)
+		peers, ok := near[sort{e.Kind, e.Hidden}]
+		if !ok {
+			peers = h.peers(f.Path, e)
+			near[sort{e.Kind, e.Hidden}] = peers
+		}
 		if peers == nil {
 			continue
 		}
