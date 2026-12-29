@@ -156,7 +156,7 @@ func (w *walker) slow(parts []string, start, name, open, end int, sc *scope) {
 			p, ok = w.patternAt(start, name-2)
 		}
 	}
-	if !ok || !v.bad(kSlow) {
+	if !ok || !v.bad(kSlow|kHang) {
 		return
 	}
 	bad, ok := redos.Check(p.re, p.flags, w.lang == "python")
@@ -165,12 +165,17 @@ func (w *walker) slow(parts []string, start, name, open, end int, sc *scope) {
 	}
 	// text that went through replace(/-+/g, "-") holds no long run of dashes
 	long := strings.Repeat(bad.Pump, 40)
+	need := kSlow
+	if bad.Exponential {
+		need = kHang
+	}
 	var left []origin
 next:
 	for _, o := range v.from {
-		if o.k&kSlow == 0 {
+		if o.k&need == 0 {
 			continue
 		}
+		o.k |= kSlow
 		for _, f := range o.filters {
 			if r := redos.Replacer(f.p.re, f.p.flags, false, true, f.to); r != nil && len(r(long)) < len(long)/2 {
 				continue next

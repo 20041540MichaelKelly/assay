@@ -806,6 +806,34 @@ func MakeBaseline(dir string) (suppress.Baseline, error) {
 }
 
 func gradeFolder(dir, pass string, now time.Time) (finding.Result, []finding.Finding, error) {
+	return gradeWith(dir, pass, now, nil)
+}
+
+// folder reads the files of a folder. Links cannot lead out of it.
+type folder struct{ root *os.Root }
+
+func (r folder) read(name string) (b []byte, big, link bool, err error) {
+	st, err := r.root.Lstat(name)
+	if err != nil {
+		return nil, false, false, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, false, true, nil
+	}
+	if st.Size() > gitx.MaxBlob {
+		return nil, true, false, nil
+	}
+	f, err := r.root.Open(name)
+	if err != nil {
+		return nil, false, false, err
+	}
+	defer f.Close()
+	b, err = io.ReadAll(io.LimitReader(f, gitx.MaxBlob+1))
+	return b, false, false, err
+}
+
+// gradeWith grades a folder as if the files in over had that text.
+func gradeWith(dir, pass string, now time.Time, over map[string][]byte) (finding.Result, []finding.Finding, error) {
 	res := finding.Result{Tool: "assay", Version: Version, Scope: "whole repo", Findings: []finding.Finding{}, Ignored: []finding.Ignored{}, Skipped: []finding.Skipped{}, Notes: []string{}}
 	names, err := list(dir)
 	if err != nil {
@@ -817,23 +845,10 @@ func gradeFolder(dir, pass string, now time.Time) (finding.Result, []finding.Fin
 	}
 	defer root.Close()
 	read := func(name string) (b []byte, big, link bool, err error) {
-		st, err := root.Lstat(name)
-		if err != nil {
-			return nil, false, false, err
+		if b, ok := over[name]; ok {
+			return b, false, false, nil
 		}
-		if !st.Mode().IsRegular() {
-			return nil, false, true, nil
-		}
-		if st.Size() > gitx.MaxBlob {
-			return nil, true, false, nil
-		}
-		f, err := root.Open(name)
-		if err != nil {
-			return nil, false, false, err
-		}
-		defer f.Close()
-		b, err = io.ReadAll(io.LimitReader(f, gitx.MaxBlob+1))
-		return b, false, false, err
+		return folder{root}.read(name)
 	}
 	raw, _, _, _ := read(ConfigFile)
 	cfg, err := suppress.ReadConfig(raw)

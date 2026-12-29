@@ -692,6 +692,9 @@ func (w *walker) atom(a, b int) (g guard, ok bool) {
 		if re == "" || reAnchored.MatchString(re) { // a named pattern is trusted
 			return out(arg(0), kAll, true)
 		}
+		if reOwnSite.MatchString(re) { // /^\/(?!\/)/: a path of this site
+			return out(arg(0), kRedirect, true)
+		}
 		return
 	case "match", "fullmatch":
 		if w.lang == "python" {
@@ -1420,9 +1423,102 @@ func (w *walker) args2(a, b int) [][2]int { return w.splitAt(a, b, ",") }
 
 // ---- calls ----
 
+// reOwnSite matches a pattern that wants one slash at the start, and not two.
+var reOwnSite = regexp.MustCompile(`^/\^\\/(?:\(\?!|\[\^)[^)\]]*(?:/|\\\\)`)
+
 var iterators = map[string]bool{"map": true, "forEach": true, "filter": true, "flatMap": true, "find": true, "some": true, "every": true, "then": true, "reduce": true}
 var goFill = map[string]bool{"Decode": true, "Unmarshal": true, "BindJSON": true, "ShouldBindJSON": true, "ShouldBind": true, "Bind": true, "BodyParser": true, "ShouldBindQuery": true, "BindQuery": true, "QueryParser": true, "BindUri": true, "ShouldBindUri": true}
 var webGo = `gin-gonic|labstack/echo|gofiber|go-chi`
+
+// narrow applies what has to be true for the call at i to run at all: in
+// x.length < 100 && re.test(x), the pattern only sees short text. It returns
+// true when it opened a layer of sc, which the caller has to shut.
+func (w *walker) narrow(i int, sc *scope) bool {
+	p := w.prevSig(i)
+	if p > 0 && w.ts[p].is(".") && w.ts[p-1].kind == lex.Regex { // /re/.test(x)
+		p = w.prevSig(p - 1)
+	}
+	for p >= 0 && (w.ts[p].is("!") || w.lang == "python" && w.ts[p].id("not")) {
+		p = w.prevSig(p)
+	}
+	op := func(k int) string {
+		switch t := w.ts[k]; {
+		case t.is("&&"), t.is("||"):
+			return t.text
+		case w.lang == "python" && t.id("and"):
+			return "&&"
+		case w.lang == "python" && t.id("or"):
+			return "||"
+		}
+		return ""
+	}
+	if p < 0 || op(p) == "" && !(w.lang == "js" && w.ts[p].is("?")) {
+		return false
+	}
+	var gs []guard
+	if w.ts[p].is("?") { // ok(x) ? use(x) : …
+		k := p - 1
+		for n := 0; k >= 0 && n < 400; k, n = k-1, n+1 {
+			w.tick()
+			t := w.ts[k]
+			if t.mate >= 0 && t.mate < k && (t.is(")") || t.is("]") || t.is("}")) {
+				k = t.mate
+			} else if t.kind == lex.Punct && strings.Contains(" ( [ { ; , = => ? : ", " "+t.text+" ") || t.id("return") || t.id("await") || t.kind == lex.Newline {
+				break
+			}
+		}
+		gs, _, _ = w.guards(k+1, p)
+		return w.cleared(gs, sc)
+	}
+	end, by, dark := p, op(p), false // dark: only the whole of a && b is known to be false, not which one
+	for k, n := p-1, 0; n < 400; k, n = k-1, n+1 {
+		w.tick()
+		stop, o := k < 0, ""
+		if !stop {
+			t := w.ts[k]
+			if t.mate >= 0 && t.mate < k && (t.is(")") || t.is("]") || t.is("}")) {
+				k = t.mate
+				continue
+			}
+			o = op(k)
+			stop = t.kind == lex.Punct && strings.Contains(" ( [ { ; , = => ? : ", " "+t.text+" ") || t.id("return") || t.id("if") || t.id("elif") || t.id("while") || t.id("await")
+		}
+		if !stop && o == "" {
+			continue
+		}
+		if by == "||" {
+			dark = o == "&&"
+		}
+		if !dark {
+			if g, ok := w.atom(k+1, end); ok && g.good == (by == "&&") {
+				gs = append(gs, g)
+			}
+		}
+		if stop {
+			break
+		}
+		end, by = k, o
+	}
+	return w.cleared(gs, sc)
+}
+
+// cleared opens a layer of sc in which the guards hold.
+func (w *walker) cleared(gs []guard, sc *scope) bool {
+	if len(gs) == 0 {
+		return false
+	}
+	sc.open()
+	for _, g := range gs {
+		v, ok := sc.find(g.name)
+		if !ok {
+			v, ok = w.sourceNamed(g.name)
+		}
+		if ok {
+			sc.set(g.name, v.without(g.k), false)
+		}
+	}
+	return true
+}
 
 // calls handles a dotted name and every call hanging off it, and returns where to go on.
 func (w *walker) calls(i, end int, sc *scope, depth int, member bool) int {
@@ -1445,11 +1541,15 @@ func (w *walker) calls(i, end int, sc *scope, depth int, member bool) int {
 		if w.ts[o].tpl {
 			w.walk(o+1, m, sc, min(depth+1, maxNest))
 		} else {
+			narrowed := w.narrow(start, sc)
 			w.sinks(parts, o, end, sc)
 			w.slow(parts, start, n, o, end, sc)
 			w.headers(parts, o, end, sc)
 			w.jquery(parts, o, end, sc)
 			w.crashes(parts, o, end, sc)
+			if narrowed {
+				sc.shut()
+			}
 			meth := parts[len(parts)-1]
 			args := w.args(o, end)
 			if len(parts) > 1 && iterators[meth] && len(args) > 0 && n-2 > start {

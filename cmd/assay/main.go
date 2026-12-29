@@ -31,6 +31,8 @@ Usage:
         grade the commits not yet on the remote
   assay scan [FOLDER] [flags]
         grade every file as it is on disk
+  assay fix [FOLDER] [--write] [--push] [--rule ID] [--test COMMAND]
+        repair what can be repaired; without --write it only shows how
   assay baseline [FOLDER]
         write .assay-baseline.json with the problems found now
   assay push --remote NAME
@@ -51,6 +53,12 @@ Flags for diff and scan:
   --format terminal|json|sarif|markdown
   --out FILE        write the report to FILE instead of stdout
   --no-color
+Flags for fix:
+  --write           change the files
+  --push            only what the commits not yet on the remote added
+  --rule ID         only this rule, such as T201
+  --test COMMAND    keep a repair only if this still passes, such as "npm test"
+  --format terminal|json|patch
 Flags for ci:
   --sarif FILE      also write a SARIF report to FILE
 
@@ -105,6 +113,8 @@ func run(args []string, env func(string) string, stdin io.Reader, stdout, stderr
 		return cmdDiff(rest, env, stdout, stderr, dir)
 	case "scan":
 		return cmdScan(rest, env, stdout, stderr, dir)
+	case "fix":
+		return cmdFix(rest, env, stdout, stderr, dir)
 	case "baseline":
 		return cmdBaseline(rest, stdout, stderr, dir)
 	case "push":

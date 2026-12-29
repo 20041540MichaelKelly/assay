@@ -148,3 +148,26 @@ func TestServers(t *testing.T) {
 		}
 	}
 }
+
+func TestNarrow(t *testing.T) {
+	const f = "app.post('/x', (req, res) => { const x = req.body.x; res.json(%s) })"
+	for _, c := range []struct{ expr, want string }{
+		{`/^[a-z]+[a-z0-9]+[a-z]+$/.test(x)`, "T210"},
+		{`x.length < 100 && /^[a-z]+[a-z0-9]+[a-z]+$/.test(x)`, ""},
+		{`x?.length <= 100 && /^[a-z]+[a-z0-9]+[a-z]+$/.test(x)`, ""},
+		{`(x?.length <= 100 && !/^[a-z]+[a-z0-9]+[a-z]+$/.test(x))`, ""},
+		{`x.length > 100 || /^[a-z]+[a-z0-9]+[a-z]+$/.test(x)`, ""},
+		{`x.length > 100 && /^[a-z]+[a-z0-9]+[a-z]+$/.test(x)`, "T210"},
+		{`x.length < 100 || /^[a-z]+[a-z0-9]+[a-z]+$/.test(x)`, "T210"},
+		{`x.length < 100 && ok || /^[a-z]+[a-z0-9]+[a-z]+$/.test(x)`, "T210"},
+		{`ok || x.length < 100 && /^[a-z]+[a-z0-9]+[a-z]+$/.test(x)`, ""},
+		{`x.length < 100 && /^(a+)+$/.test(x)`, "T210"}, // this one hangs on 30 characters
+		{`/^\/(?!\/)/.test(x) ? res.redirect(x) : 0`, ""},
+		{`!x.includes("..") && fs.readFileSync(x)`, ""},
+		{`ok && fs.readFileSync(x)`, "T205"},
+	} {
+		if got := rulesIn("js", strings.Replace(f, "%s", c.expr, 1)); got != c.want {
+			t.Errorf("%s\n   %q, want %q", c.expr, got, c.want)
+		}
+	}
+}

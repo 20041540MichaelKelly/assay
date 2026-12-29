@@ -24,7 +24,8 @@ const (
 	kRegexp // becomes a pattern
 	kSel    // becomes a jQuery selector
 	kOwn    // begins with the path that was asked for
-	kAll    = kSQL | kCmd | kCode | kXSS | kPath | kSSRF | kRedirect | kTmpl | kNoSQL | kSlow | kRegexp | kSel | kOwn
+	kHang   // hangs a pattern even when it is short; a limit on its length does not help
+	kAll    = kSQL | kCmd | kCode | kXSS | kPath | kSSRF | kRedirect | kTmpl | kNoSQL | kSlow | kRegexp | kSel | kOwn | kHang
 )
 
 type rule struct {

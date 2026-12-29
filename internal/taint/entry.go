@@ -62,13 +62,16 @@ func (w *walker) entries() []Entry {
 }
 
 // look adds what the range [a, b) calls to e, and notes whether it turns people away.
-func (w *walker) look(e *Entry, a, b int) {
+func (w *walker) look(e *Entry, a, b int) { w.collect(e, a, b, false) }
+
+// collect also adds names that are only passed along, when bare is set.
+func (w *walker) collect(e *Entry, a, b int, bare bool) {
 	for i := a; i < b && i < len(w.ts); i++ {
 		if w.ts[i].kind != lex.Ident || i > 0 && (w.ts[i-1].is(".") || w.ts[i-1].id("function") || w.ts[i-1].id("def") || w.ts[i-1].id("func") || w.ts[i-1].id("class")) {
 			continue
 		}
 		parts, n := w.chain(i, b)
-		if n < b && w.ts[n].is("(") || n >= b || w.ts[n].is(",") || w.ts[n].is(")") || w.ts[n].is("]") || w.ts[n].is("}") || w.ts[n].kind == lex.Newline || w.ts[n].is(";") {
+		if n < b && w.ts[n].is("(") || bare && (n >= b || w.ts[n].kind == lex.Newline || w.ts[n].kind == lex.Punct && strings.Contains(",)]};", w.ts[n].text)) {
 			if len(e.Calls) < 200 && !(parts[0] == "require" && w.lang == "js") {
 				e.Calls = append(e.Calls, Call{Name: dotted(parts), Line: w.ts[i].line})
 			}
@@ -80,7 +83,7 @@ func (w *walker) look(e *Entry, a, b int) {
 // front is look for what stands in front of the handler.
 func (w *walker) front(e *Entry, a, b int) {
 	n := len(e.Calls)
-	w.look(e, a, b)
+	w.collect(e, a, b, true)
 	for i := n; i < len(e.Calls); i++ {
 		e.Calls[i].Front = true
 	}
@@ -177,7 +180,11 @@ func (w *walker) define(name string) (a, b int, ok bool) {
 						}
 					}
 				}
-				add(t.text, k+1, w.exprEnd(k+1, len(ts), true))
+				e := w.exprEnd(k+1, len(ts), true)
+				if s := w.skipNL(k+1, e); ts[k].is(":") && !(s < e && (ts[s].id("async") || ts[s].id("function") || w.isArrow(s, e))) {
+					continue // a value, not a function
+				}
+				add(t.text, k+1, e)
 			case ts[i+1].is("(") && w.lang == "js" && i > 0 && (ts[i-1].kind == lex.Newline || ts[i-1].is("{") || ts[i-1].is("}") || ts[i-1].is(",") || ts[i-1].id("async")): // a method
 				if e := w.bodyEnd(i + 1); e > 0 {
 					add(t.text, i, e)
@@ -222,6 +229,9 @@ func (w *walker) handler(e *Entry, a, b int) {
 		return
 	}
 	for _, r := range w.names(a, b) { // the function itself is elsewhere
+		if len(e.Calls) < 200 && r[0] != "require" {
+			e.Calls = append(e.Calls, Call{Name: dotted(r), Line: w.ts[a].line, Front: true})
+		}
 		if x, y, ok := w.define(r[len(r)-1]); ok {
 			if x <= a && b <= y {
 				continue
@@ -607,7 +617,7 @@ func (w *walker) pyEntries() (out []Entry) {
 			for k := i; k > 0 && k > i-200; k-- {
 				if ts[k].is("(") && ts[k].mate > i {
 					if ts[k-1].id("APIRouter") || ts[k-1].id("FastAPI") {
-						w.look(&all, i+2, w.exprEnd(i+2, len(ts), true))
+						w.front(&all, i+2, w.exprEnd(i+2, len(ts), true))
 					}
 					break
 				}
@@ -708,7 +718,7 @@ func (w *walker) goEntries() (out []Entry) {
 		args := w.args(n, len(ts))
 		if meth == "Use" {
 			for _, r := range args {
-				w.look(group(on), r[0], r[1])
+				w.front(group(on), r[0], r[1])
 			}
 			continue
 		}
@@ -716,7 +726,7 @@ func (w *walker) goEntries() (out []Entry) {
 			g := group(ts[i-2].text)
 			g.Calls = append(g.Calls, group(on).Calls...)
 			for _, r := range args[min(1, len(args)):] {
-				w.look(g, r[0], r[1])
+				w.front(g, r[0], r[1])
 			}
 			continue
 		}
